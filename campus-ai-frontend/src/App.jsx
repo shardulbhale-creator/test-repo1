@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import "./App.css";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -16,6 +16,8 @@ import AuthAccountModal from "./components/modals/AuthAccountModal";
 import { pushCloudData } from "./services/cloudSyncService";
 import TopRightProfileMenu from "./components/navigation/TopRightProfileMenu";
 import FloatingAIAssistant from "./components/assistant/FloatingAIAssistant";
+import ToastContainer from "./components/common/ToastContainer";
+import CommandPaletteModal from "./components/navigation/CommandPaletteModal";
 
 function App() {
   // Navigation State
@@ -46,6 +48,42 @@ function App() {
       return next;
     });
   }
+
+  // Toast Notification System
+  const [toasts, setToasts] = useState([]);
+  const toastIdRef = useRef(0);
+
+  const showToast = useCallback((type, title, message, duration = 3800) => {
+    toastIdRef.current += 1;
+    const id = `toast-${toastIdRef.current}`;
+    const newToast = { id, type, title, message };
+    setToasts((prev) => [...prev, newToast]);
+
+    if (duration > 0) {
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, duration);
+    }
+  }, []);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Global Command Palette (Ctrl + K) State
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  // Global Keyboard Shortcuts (Ctrl+K / Cmd+K)
+  useEffect(() => {
+    function handleGlobalKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, []);
 
   // Active Selected Degree ID (Defaults to B.Tech)
   const [selectedDegreeId, setSelectedDegreeId] = useState(() => {
@@ -310,6 +348,7 @@ function App() {
     setQuizStageFilter("All Stages");
     setSubjectSearch("");
     setDynamicQuizzes([]);
+    showToast("info", "Curriculum Switched", `Active degree set to ${prog.shortName}`);
   }
 
   function selectCareerTrack(track) {
@@ -400,6 +439,11 @@ function App() {
     };
     saveStudent(updatedStudent);
     triggerBackgroundSync(updatedStudent, notes);
+    if (!isDone) {
+      showToast("xp", "Module Completed (+25 XP)", "Keep up the momentum!");
+    } else {
+      showToast("info", "Module Incomplete", "Module marked as incomplete.");
+    }
   }
 
   // Active Subject Object
@@ -424,6 +468,7 @@ function App() {
       };
       saveStudent(updated);
       triggerBackgroundSync(updated, notes);
+      showToast("xp", "Correct (+50 XP)!", "Knowledge XP added to your academic profile.");
     }
   }
 
@@ -471,7 +516,7 @@ function App() {
 
   function handleSaveNote() {
     if (!noteTitle.trim() || !noteContent.trim()) {
-      alert("Please provide both a note title and content.");
+      showToast("error", "Note Details Missing", "Please provide both a note title and content.");
       return;
     }
 
@@ -508,6 +553,7 @@ function App() {
     saveNotes(updatedNotes);
     triggerBackgroundSync(student, updatedNotes);
     setIsNoteEditorOpen(false);
+    showToast("success", editingNoteId !== null ? "Note Updated" : "Note Created", `"${noteTitle.trim()}" saved to your study notebook.`);
   }
 
   function togglePinNote(noteId) {
@@ -664,9 +710,14 @@ function App() {
     sendMessage();
   }
 
-  function openPage(page) {
+  function openPage(page, subjectId = null) {
     setActive(page);
-    setSelectedSubjectId(null);
+    if (subjectId) {
+      setSelectedSubjectId(subjectId);
+      setSubjectActiveTab("modules");
+    } else {
+      setSelectedSubjectId(null);
+    }
   }
 
   function openSubjectDetail(subjectId) {
@@ -991,7 +1042,7 @@ function App() {
       updatedAt: now,
     };
     saveNotes([newNote, ...notes]);
-    alert(`✓ Successfully saved to My Notes:\n"${title}"`);
+    showToast("success", "Saved to Notebook", `"${title}" has been saved to My Notes.`);
   }
 
   return (
@@ -1169,6 +1220,36 @@ function App() {
               </span>
             </div>
           </div>
+
+          {/* UNIVERSAL SPOTLIGHT SEARCH TRIGGER (CTRL + K / CMD + K) */}
+          <button
+            type="button"
+            className="topbar-search-trigger"
+            onClick={() => setIsCommandPaletteOpen(true)}
+            title="Global Search & Quick Actions (Press Ctrl + K)"
+            aria-label="Open Command Palette"
+          >
+            <span className="search-trigger-icon">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.35-4.35" />
+              </svg>
+            </span>
+            <span className="search-trigger-text">Search topics, 3D anatomy, modules...</span>
+            <span className="search-trigger-kbd">
+              <kbd>Ctrl</kbd>
+              <kbd>K</kbd>
+            </span>
+          </button>
 
           <div className="topbar-actions">
             {/* Direct Instant Course Switcher Dropdown */}
@@ -3188,6 +3269,27 @@ function App() {
           openPage("AI Assistant");
         }}
       />
+
+      {/* =========================================================================
+          GLOBAL COMMAND PALETTE (CTRL + K / CMD + K)
+          ========================================================================= */}
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        onNavigate={openPage}
+        onSelectDegree={handleSelectDegree}
+        onOpenNewNote={() => openNewNoteEditor()}
+        onOpenAssistant={() => setIsFloatingAssistantOpen(true)}
+        onTriggerSync={() => triggerBackgroundSync(student, notes)}
+        degreePrograms={DEGREE_PROGRAMS}
+        subjects={SUBJECTS}
+        currentDegreeProgram={currentDegreeProgram}
+      />
+
+      {/* =========================================================================
+          GLOBAL TOAST NOTIFICATIONS VIEWPORT
+          ========================================================================= */}
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
