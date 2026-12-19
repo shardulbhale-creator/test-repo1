@@ -11,6 +11,7 @@ export default function TopRightProfileMenu({
   notes,
   currentDegreeProgram,
   onOpenAuthModal,
+  onOpenSettings,
   syncStatus,
   lastSyncedAt,
   onAccountUpdate,
@@ -139,13 +140,13 @@ export default function TopRightProfileMenu({
               className="dropdown-action-item"
               onClick={() => {
                 setIsOpen(false);
-                onOpenAuthModal("sync");
+                if (onOpenSettings) onOpenSettings("profile");
               }}
             >
-              <span className="action-icon">⚙️</span>
+              <span className="action-icon">✨</span>
               <div className="action-labels">
-                <strong>Account Settings & Sync Hub</strong>
-                <span>Manage cloud profile, backup and sync</span>
+                <strong>My Aesthetic Profile</strong>
+                <span>Edit avatar, bio, study motto &amp; daily goals</span>
               </div>
             </button>
 
@@ -154,13 +155,28 @@ export default function TopRightProfileMenu({
               className="dropdown-action-item"
               onClick={() => {
                 setIsOpen(false);
-                onOpenAuthModal("scholars");
+                if (onOpenSettings) onOpenSettings("course");
               }}
             >
-              <span className="action-icon">⚡</span>
+              <span className="action-icon">🎓</span>
               <div className="action-labels">
-                <strong>1-Click Switch Scholar</strong>
-                <span>Switch between MBBS, B.Tech, LLB & MBA</span>
+                <strong>Change Course / Program</strong>
+                <span>Switch your enrolled degree inside Settings</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="dropdown-action-item"
+              onClick={() => {
+                setIsOpen(false);
+                onOpenAuthModal("sync");
+              }}
+            >
+              <span className="action-icon">⚙️</span>
+              <div className="action-labels">
+                <strong>Account &amp; Sync Hub</strong>
+                <span>Sign in, security &amp; cloud persistence</span>
               </div>
             </button>
 

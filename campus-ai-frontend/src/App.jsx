@@ -18,6 +18,8 @@ import TopRightProfileMenu from "./components/navigation/TopRightProfileMenu";
 import FloatingAIAssistant from "./components/assistant/FloatingAIAssistant";
 import ToastContainer from "./components/common/ToastContainer";
 import CommandPaletteModal from "./components/navigation/CommandPaletteModal";
+import DailyFocusBanner from "./components/overview/DailyFocusBanner";
+import ProfileSettingsPage from "./components/profile/ProfileSettingsPage";
 
 function App() {
   // Navigation State
@@ -26,7 +28,13 @@ function App() {
   const [selectedStageFilter, setSelectedStageFilter] = useState("All Stages");
   const [subjectSearch, setSubjectSearch] = useState("");
   const [quizStageFilter, setQuizStageFilter] = useState("All Stages");
-  const [showAllCareerTracks, setShowAllCareerTracks] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState("profile");
+
+  function openSettings(tab = "profile") {
+    setSettingsInitialTab(tab);
+    setActive("Settings");
+    setSelectedSubjectId(null);
+  }
 
   // Sidebar Collapse State (ChatGPT Style)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
@@ -1123,6 +1131,7 @@ function App() {
             },
             { name: "My Notes", icon: "▤" },
             { name: "Quiz Lab", icon: "◎" },
+            { name: "Settings", icon: "⚙️", action: () => openSettings("profile") },
           ].map((item) => {
             const isItemActive =
               active === item.name || (item.page && active === item.page);
@@ -1147,11 +1156,11 @@ function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          {/* Active Degree Card */}
+          {/* Active Degree Card (Clicking opens Settings -> Academic Course tab) */}
           <div
             className="sidebar-course-card"
-            onClick={() => setIsProfileModalOpen(true)}
-            title="Click to switch your university degree or career path"
+            onClick={() => openSettings("course")}
+            title="Manage your enrolled course in Settings"
           >
             <div className="sidebar-course-header">
               <span className="sidebar-course-icon">{currentDegreeProgram.icon}</span>
@@ -1249,23 +1258,6 @@ function App() {
           </button>
 
           <div className="topbar-actions">
-            {/* Direct Instant Course Switcher Dropdown (compact shortName keeps topbar unclipped!) */}
-            <div className="course-switcher-pill" title={`Active Course: ${currentDegreeProgram.title}`}>
-              <span className="course-switcher-label">COURSE:</span>
-              <select
-                className="course-switcher-select"
-                value={currentDegreeProgram.id}
-                onChange={(e) => handleSelectDegree(e.target.value)}
-                aria-label="Active Academic Course"
-              >
-                {DEGREE_PROGRAMS.map((dp) => (
-                  <option key={dp.id} value={dp.id} title={dp.title}>
-                    {dp.icon} {dp.shortName}
-                  </option>
-                ))}
-              </select>
-            </div>
-
             <div className="streak-badge" title={`${student.streakDays} Day Academic Streak`}>
               🔥 {student.streakDays}<span className="pill-unit-full"> Day Streak</span><span className="pill-unit-short">d</span>
             </div>
@@ -1277,8 +1269,8 @@ function App() {
             <button
               type="button"
               className={`topbar-cloud-sync-pill ${syncStatus}`}
-              onClick={() => setIsAuthModalOpen(true)}
-              title="Real-Time Cloud Synchronization (Click to open Account & Cloud Sync Hub)"
+              onClick={() => openSettings("account")}
+              title="Real-Time Cloud Synchronization (Click to open Account & Cloud Sync Settings)"
             >
               <span className="sync-pulse-dot" />
               <span className="sync-label">
@@ -1298,6 +1290,7 @@ function App() {
               notes={notes}
               currentDegreeProgram={currentDegreeProgram}
               onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onOpenSettings={openSettings}
               syncStatus={syncStatus}
               lastSyncedAt={lastSyncedAt}
               onAccountUpdate={handleAccountUpdate}
@@ -1306,102 +1299,33 @@ function App() {
         </header>
 
         {/* =========================================================================
-            PAGE: OVERVIEW — DEGREE COURSES & STUDY MATERIAL EXPLORER
+            PAGE: OVERVIEW — STRICTLY PERSONALIZED DAILY COMMAND CENTER
+            Other courses are hidden here — switch courses in Settings!
             ========================================================================= */}
         {active === "Overview" && (
           <div className="page-container">
-            <div className="eyebrow">
-              <span className="eyebrow-line" /> ACADEMIC DEGREE COURSES · STUDY MATERIAL &amp; SYLLABUS EXPLORER
-            </div>
-
-            {/* 1. INTERACTIVE COURSE SELECTOR BAR */}
-            <section className="courses-explorer-bar">
-              <div className="courses-bar-header">
-                <div>
-                  <span className="courses-bar-eyebrow">CHOOSE DEGREE PROGRAM &amp; DISCIPLINE</span>
-                  <h2 className="courses-bar-title">Academic Courses &amp; University Pathways</h2>
-                </div>
-                <span className="courses-active-badge">
-                  Active Track: <strong>{currentDegreeProgram.shortName}</strong>
-                </span>
-              </div>
-
-              <div className="courses-tab-grid">
-                {DEGREE_PROGRAMS.map((dp) => {
-                  const isSelected = dp.id === selectedDegreeId;
-                  return (
-                    <button
-                      key={dp.id}
-                      type="button"
-                      className={`course-tab-card ${isSelected ? "selected" : ""}`}
-                      onClick={() => handleSelectDegree(dp.id)}
-                    >
-                      <div className="course-tab-icon-wrap">
-                        <span className="course-tab-icon">{dp.icon}</span>
-                        {isSelected && <span className="course-active-dot">● Active</span>}
-                      </div>
-                      <div className="course-tab-info">
-                        <div className="course-tab-name">{dp.shortName}</div>
-                        <div className="course-tab-years">{dp.years} Program</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* 2. ACTIVE COURSE SHOWCASE & LAB QUICK LAUNCH */}
-            <section className="course-showcase-card">
-              <div className="showcase-left">
-                <div className="showcase-badge">
-                  <span>{currentDegreeProgram.icon}</span>
-                  <span>{currentDegreeProgram.shortName.toUpperCase()} ENROLLED CURRICULUM</span>
-                </div>
-                <h1 className="showcase-title">{currentDegreeProgram.title}</h1>
-                <p className="showcase-desc">
-                  Browse complete core syllabuses, clinical/technical lecture modules, key concepts, study notes, and specialized hands-on virtual labs for <strong>{currentDegreeProgram.shortName}</strong>.
-                </p>
-
-                <div className="showcase-actions">
-                  <button
-                    type="button"
-                    className="showcase-primary-btn"
-                    onClick={() => openPage("Specialized Lab")}
-                  >
-                    <span>{activeLabConfig.icon}</span>
-                    <span>Launch {activeLabConfig.navName} ↗</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="showcase-secondary-btn"
-                    onClick={() => openPage("Study Hub")}
-                  >
-                    <span>📚</span>
-                    <span>Full Study Hub ({degreeSubjects.length} Subjects)</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="showcase-metrics">
-                <div className="showcase-metric-item">
-                  <span className="metric-val">{degreeProgress}%</span>
-                  <span className="metric-lbl">Curriculum Progress</span>
-                </div>
-                <div className="showcase-metric-item">
-                  <span className="metric-val">{degreeSubjects.length}</span>
-                  <span className="metric-lbl">Core Subjects</span>
-                </div>
-                <div className="showcase-metric-item">
-                  <span className="metric-val">{degreeCompletedCount} / {degreeModuleIds.length}</span>
-                  <span className="metric-lbl">Modules Mastered</span>
-                </div>
-                <div className="showcase-metric-item">
-                  <span className="metric-val">{student.quizScore} XP</span>
-                  <span className="metric-lbl">Knowledge XP</span>
-                </div>
-              </div>
-            </section>
+            <DailyFocusBanner
+              currentDegreeProgram={currentDegreeProgram}
+              activeLabConfig={activeLabConfig}
+              student={student}
+              degreeSubjects={degreeSubjects}
+              degreeProgress={degreeProgress}
+              degreeCompletedCount={degreeCompletedCount}
+              totalModules={degreeModuleIds.length}
+              onOpenLab={() => openPage("Specialized Lab")}
+              onOpenSubject={(subjectId) => {
+                setOverviewSubjectId(subjectId);
+                setOverviewActiveTab("modules");
+              }}
+              onOpenQuiz={() => openPage("Quiz Lab")}
+              onOpenNewNote={() => openNewNoteEditor(currentDegreeProgram.shortName)}
+              onAskAI={(promptText) => {
+                sendMessage(promptText);
+                setIsFloatingAssistantOpen(true);
+              }}
+              onSavePearl={saveContentToNotes}
+              onOpenSettings={openSettings}
+            />
 
             {/* 3. STUDY MATERIAL & SYLLABUS DIRECT EXPLORER */}
             {overviewSubjectId && currentOverviewSubject ? (
@@ -1743,19 +1667,17 @@ function App() {
               </div>
 
               <button
+                type="button"
                 className="filter-pill"
-                onClick={() => setShowAllCareerTracks((prev) => !prev)}
+                onClick={() => openSettings("course")}
                 style={{ alignSelf: "flex-start" }}
               >
-                {showAllCareerTracks ? "← Show Only My Program" : "Browse All Programs ↗"}
+                ⚙️ Change Program in Settings
               </button>
             </div>
 
             <div className="career-tracks-grid">
-              {CAREER_PATHS.filter((track) => {
-                if (showAllCareerTracks) return true;
-                return track.degreeId === currentDegreeProgram.id;
-              }).map((track) => {
+              {CAREER_PATHS.filter((track) => track.degreeId === currentDegreeProgram.id).map((track) => {
                 const isActive = student.careerPath === track.id;
                 return (
                   <div
@@ -2938,6 +2860,39 @@ function App() {
               })}
             </div>
           </div>
+        )}
+
+        {/* =========================================================================
+            PAGE: AESTHETIC PROFILE & SETTINGS (ONLY PLACE TO SWITCH COURSES)
+            ========================================================================= */}
+        {active === "Settings" && (
+          <ProfileSettingsPage
+            key={settingsInitialTab}
+            student={student}
+            notes={notes}
+            degreePrograms={DEGREE_PROGRAMS}
+            careerPaths={CAREER_PATHS}
+            currentDegreeProgram={currentDegreeProgram}
+            currentCareer={currentCareer}
+            degreeProgress={degreeProgress}
+            degreeCompletedCount={degreeCompletedCount}
+            totalModules={degreeModuleIds.length}
+            syncStatus={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            initialTab={settingsInitialTab}
+            onSaveProfile={(updated) => {
+              saveStudent(updated);
+              triggerBackgroundSync(updated, notes);
+            }}
+            onSelectDegree={(degreeId) => {
+              handleSelectDegree(degreeId);
+              openPage("Overview");
+            }}
+            onSelectCareer={(track) => selectCareerTrack(track)}
+            onOpenAuthModal={() => setIsAuthModalOpen(true)}
+            onAccountUpdate={handleAccountUpdate}
+            onShowToast={showToast}
+          />
         )}
 
         {/* =========================================================================
