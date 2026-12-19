@@ -1207,11 +1207,12 @@ function App() {
               </svg>
             </button>
 
-            <div className="breadcrumb">
-              Workspace <span>/</span>{" "}
+            <div className="breadcrumb" title={`${active}${selectedSubjectId && currentSubject ? ` / ${currentSubject.title}` : ""}`}>
+              <span className="breadcrumb-root">Workspace</span>
+              <span className="breadcrumb-sep">/</span>
               <span className="breadcrumb-current">
                 {selectedSubjectId && currentSubject
-                  ? `${active} / ${currentSubject.title}`
+                  ? currentSubject.title
                   : active}
               </span>
             </div>
@@ -1240,7 +1241,7 @@ function App() {
                 <path d="m21 21-4.35-4.35" />
               </svg>
             </span>
-            <span className="search-trigger-text">Search topics, 3D anatomy, modules...</span>
+            <span className="search-trigger-text">Search topics, anatomy...</span>
             <span className="search-trigger-kbd">
               <kbd>Ctrl</kbd>
               <kbd>K</kbd>
@@ -1248,8 +1249,8 @@ function App() {
           </button>
 
           <div className="topbar-actions">
-            {/* Direct Instant Course Switcher Dropdown */}
-            <div className="course-switcher-pill" title="Switch your active course anytime">
+            {/* Direct Instant Course Switcher Dropdown (compact shortName keeps topbar unclipped!) */}
+            <div className="course-switcher-pill" title={`Active Course: ${currentDegreeProgram.title}`}>
               <span className="course-switcher-label">COURSE:</span>
               <select
                 className="course-switcher-select"
@@ -1258,17 +1259,17 @@ function App() {
                 aria-label="Active Academic Course"
               >
                 {DEGREE_PROGRAMS.map((dp) => (
-                  <option key={dp.id} value={dp.id}>
-                    {dp.icon} {dp.title}
+                  <option key={dp.id} value={dp.id} title={dp.title}>
+                    {dp.icon} {dp.shortName}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="streak-badge" title="Daily Academic Streak">
-              🔥 {student.streakDays} Day Streak
+            <div className="streak-badge" title={`${student.streakDays} Day Academic Streak`}>
+              🔥 {student.streakDays}<span className="pill-unit-full"> Day Streak</span><span className="pill-unit-short">d</span>
             </div>
-            <div className="xp-badge" title="Knowledge XP Score">
+            <div className="xp-badge" title={`${student.quizScore} Knowledge XP Score`}>
               ⚡ {student.quizScore} XP
             </div>
 
@@ -1281,7 +1282,13 @@ function App() {
             >
               <span className="sync-pulse-dot" />
               <span className="sync-label">
-                {syncStatus === "syncing" ? "Syncing..." : "Cloud Synced"}
+                {syncStatus === "syncing" ? (
+                  "Syncing..."
+                ) : (
+                  <>
+                    <span className="pill-unit-full">Cloud </span>Synced
+                  </>
+                )}
               </span>
             </button>
 

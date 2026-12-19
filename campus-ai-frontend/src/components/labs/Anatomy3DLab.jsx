@@ -1181,10 +1181,11 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
   const [searchQuery, setSearchQuery] = useState("");
 
   // =========================================================================
-  // FLOATING HUD OVERLAYS STATE (MATCHING USER IMAGES 1 & 2 WITH MINIMIZE)
+  // DOCKED WORKSTATION PANELS (NEVER OVERLAP COGNI 3D LOGO OR STUDY BUTTON)
+  // Auto-opens Right Structure Info whenever user selects any anatomy part!
   // =========================================================================
-  const [isLeftPanelOpen, setIsLeftPanelOpen] = useState(true);
-  const [isRightPanelOpen, setIsRightPanelOpen] = useState(true);
+  const [isLeftPanelOpen, setIsLeftPanelOpen] = useState(false);
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState(false);
   const [leftPanelTab, setLeftPanelTab] = useState("systems"); // 'systems' | 'opacity' | 'contents'
   const [regionFilter, setRegionFilter] = useState("all"); // 'all' | 'Whole body' | 'Head' | 'Trunk' | 'Upper limb' | 'Lower limb'
   const [rightPanelTab, setRightPanelTab] = useState("structure"); // 'view' | 'structure' | 'settings'
@@ -1447,30 +1448,35 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
       <div className="cogni-workspace-stacked">
         {/* TOP SECTION: 100% FULL-WIDTH 3D HUMAN BODY VIEWPORT */}
         <section className="cogni-canvas-column full-width">
-          {/* VIEWPORT CONTROLS BAR WITH INTERFACE MINIMIZE / RESTORE TOGGLES */}
+          {/* VIEWPORT CONTROLS BAR — CLEAN SINGLE ROW WITH DOCKED PANEL TRIGGERS */}
           <div className="canvas-header-strip">
             <div className="canvas-hud-toolbar">
-              <span className="current-preset-badge">
+              <span className="current-preset-badge compact">
                 {activePreset.icon} <strong>{activePreset.label}</strong>
               </span>
 
-              {/* TOGGLE BUTTONS FOR LEFT & RIGHT INTERFACES */}
+              {/* UNIFIED TOGGLE TRIGGERS (REPLACES OVERLAPPING PILLS ON IFRAME) */}
               <button
                 type="button"
                 className={`canvas-hud-btn ${isLeftPanelOpen ? "active" : ""}`}
-                onClick={() => setIsLeftPanelOpen(!isLeftPanelOpen)}
-                title="Toggle Left Anatomy Systems Interface"
+                onClick={() => setIsLeftPanelOpen((prev) => !prev)}
+                title="Toggle Anatomy Systems & Contents Panel"
               >
-                {isLeftPanelOpen ? "📂 Left Panel (Open)" : "📁 Open Anatomy (Left)"}
+                <span>📂</span>
+                <span>Anatomy</span>
+                <span className="hud-btn-count">{filteredParts.length}</span>
+                <span className="hud-btn-caret">{isLeftPanelOpen ? "▴" : "▾"}</span>
               </button>
 
               <button
                 type="button"
                 className={`canvas-hud-btn ${isRightPanelOpen ? "active" : ""}`}
-                onClick={() => setIsRightPanelOpen(!isRightPanelOpen)}
-                title="Toggle Right Structure Info Interface"
+                onClick={() => setIsRightPanelOpen((prev) => !prev)}
+                title={`Toggle Structure Info: ${selectedStructure.name}`}
               >
-                {isRightPanelOpen ? "ℹ️ Structure Info (Open)" : "ℹ️ Open Info (Right)"}
+                <span>ℹ️</span>
+                <span className="hud-btn-truncate">{selectedStructure.name}</span>
+                <span className="hud-btn-caret">{isRightPanelOpen ? "▴" : "▾"}</span>
               </button>
 
               <button
@@ -1496,7 +1502,7 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
                 }}
                 title="Reload 3D Viewer"
               >
-                ↻ Reload 3D Model
+                ↻ Reload
               </button>
 
               <a
@@ -1511,46 +1517,53 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
             </div>
 
             <div className="canvas-hud-badges">
-              <span className="hud-badge-info">🖱️ Left Drag: Rotate</span>
+              <span className="hud-badge-info">🖱️ Drag: Rotate</span>
               <span className="hud-badge-info">📜 Scroll: Zoom</span>
-              <span className="hud-badge-info">💥 Explode in Viewer</span>
+              <span className="hud-badge-info">💥 Explode</span>
             </div>
           </div>
 
-          {/* TAB 1: OFFICIAL COGNI ANATOMY 3D LIVE IFRAME VIEWER WITH FLOATING HUD OVERLAYS */}
+          {/* TAB 1: CLEAN DOCKED WORKSTATION (ZERO OVERLAP OVER COGNI LOGO OR STUDY BUTTON) */}
           {activeTab === "cogni-live" && (
-            <div className={`cogni-live-container ${viewerHeight}`}>
-              {isViewerPaused ? (
-                <div className="cogni-paused-placeholder">
-                  <div className="cogni-paused-icon">⏸️</div>
-                  <h3>3D Viewer Paused (Cool &amp; Quiet Mode)</h3>
-                  <p>
-                    The live 3D body is temporarily unloaded to save CPU/GPU, battery, and keep laptop fans quiet while you read the notes below.
-                  </p>
-                  <button
-                    type="button"
-                    className="cogni-resume-btn"
-                    onClick={() => setIsViewerPaused(false)}
-                  >
-                    ▶ Resume Live 3D Body
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {isIframeLoading && (
-                    <div className="cogni-loading-banner" aria-live="polite">
-                      Loading 3D Anatomy Atlas... (Tip: click <strong>Pause 3D</strong> anytime to cool your laptop while reading notes)
-                    </div>
-                  )}
-                  {stableViewerIframe}
-                </>
-              )}
+            <div
+              className={`cogni-live-container cogni-docked-shell ${viewerHeight} ${
+                isLeftPanelOpen ? "has-left" : ""
+              } ${isRightPanelOpen ? "has-right" : ""}`}
+            >
+              {/* CENTER: 100% UNOBSTRUCTED COGNI 3D HUMAN BODY */}
+              <div className="cogni-iframe-stage">
+                {isViewerPaused ? (
+                  <div className="cogni-paused-placeholder">
+                    <div className="cogni-paused-icon">⏸️</div>
+                    <h3>3D Viewer Paused (Cool &amp; Quiet Mode)</h3>
+                    <p>
+                      The live 3D body is temporarily unloaded to save CPU/GPU, battery, and keep laptop fans quiet while you read the notes below.
+                    </p>
+                    <button
+                      type="button"
+                      className="cogni-resume-btn"
+                      onClick={() => setIsViewerPaused(false)}
+                    >
+                      ▶ Resume Live 3D Body
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {isIframeLoading && (
+                      <div className="cogni-loading-banner" aria-live="polite">
+                        Loading 3D Anatomy Atlas... (Tip: click <strong>Pause 3D</strong> anytime to cool your laptop while reading notes)
+                      </div>
+                    )}
+                    {stableViewerIframe}
+                  </>
+                )}
+              </div>
 
               {/* =================================================================
-                  FLOATING HUD INTERFACE 1: LEFT ANATOMY SYSTEMS & CONTENTS NAVIGATOR
-                  Matched directly to User Image 1 with MINIMIZE option
+                  DOCKED PANEL 1: LEFT ANATOMY SYSTEMS & CONTENTS NAVIGATOR
+                  Cleanly positioned beside/below the 3D body (never overlapping!)
                   ================================================================= */}
-              {isLeftPanelOpen ? (
+              {isLeftPanelOpen && (
                 <div className="hud-floating-panel left">
                   {/* PANEL HEADER WITH MINIMIZE BUTTON */}
                   <div className="hud-panel-header">
@@ -1859,28 +1872,15 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
                     </div>
                   )}
                 </div>
-              ) : (
-                /* MINIMIZED FLOATING PILL AT TOP-LEFT */
-                <button
-                  type="button"
-                  className="hud-mini-pill left"
-                  onClick={() => setIsLeftPanelOpen(true)}
-                  title="Expand Anatomy Interface"
-                >
-                  <span>📂</span>
-                  <strong>Anatomy</strong>
-                  <span className="mini-badge">{filteredParts.length}</span>
-                  <span className="expand-arrow">▾</span>
-                </button>
               )}
 
               {/* =================================================================
-                  FLOATING HUD INTERFACE 2: RIGHT STRUCTURE INFO & INSPECTOR
-                  Matched directly to User Image 2 with MINIMIZE option
+                  DOCKED PANEL 2: RIGHT STRUCTURE INFO & INSPECTOR
+                  Cleanly positioned beside/below the 3D body (never overlapping!)
                   Auto-opens when user selects any structure!
                   Includes Full V.A.N. (Vein · Artery · Nerve) Breakdown for Bones
                   ================================================================= */}
-              {isRightPanelOpen ? (
+              {isRightPanelOpen && (
                 <div className="hud-floating-panel right">
                   {/* PANEL HEADER WITH TABS & MINIMIZE BUTTON */}
                   <div className="hud-panel-header right-header">
@@ -2249,18 +2249,6 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
                     </div>
                   )}
                 </div>
-              ) : (
-                /* MINIMIZED FLOATING PILL AT TOP-RIGHT */
-                <button
-                  type="button"
-                  className="hud-mini-pill right"
-                  onClick={() => setIsRightPanelOpen(true)}
-                  title="Expand Structure Info Interface"
-                >
-                  <span>ℹ️</span>
-                  <strong>{selectedStructure.name}</strong>
-                  <span className="expand-arrow">▾</span>
-                </button>
               )}
             </div>
           )}
