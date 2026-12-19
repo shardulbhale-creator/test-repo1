@@ -7556,9 +7556,94 @@
   border-radius: var(--radius-lg);
   overflow: hidden;
   position: relative;
-  box-shadow: 0 14px 50px rgba(0, 0, 0, 0.8);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
   border: 1px solid rgba(220, 38, 38, 0.45);
-  transition: height 0.3s ease;
+  isolation: isolate;
+  contain: layout style paint;
+}
+
+.cogni-loading-banner {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  background: rgba(11, 15, 26, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e2e8f0;
+  font-size: 12.5px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100% - 40px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cogni-paused-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+  background: radial-gradient(circle at center, #0e1424 0%, #06080e 70%);
+  color: #cbd5e1;
+}
+
+.cogni-paused-icon {
+  font-size: 40px;
+}
+
+.cogni-paused-placeholder h3 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 20px;
+}
+
+.cogni-paused-placeholder p {
+  margin: 0;
+  max-width: 480px;
+  color: #94a3b8;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.cogni-resume-btn {
+  margin-top: 8px;
+  padding: 10px 22px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.6);
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.cogni-resume-btn:hover {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+}
+
+/* Disable costly real-time backdrop blur & continuous animations when the heavy 3D WebGL lab is visible */
+.app-shell:has(.cogni-live-iframe) .topbar {
+  backdrop-filter: none;
+  background: rgba(9, 10, 15, 0.97);
+}
+
+.app-shell:has(.cogni-live-iframe) .floating-ai-launcher,
+.app-shell:has(.cogni-live-iframe) .launcher-pulse-dot,
+.app-shell:has(.cogni-live-iframe) .sync-pulse-dot {
+  animation: none;
+}
+
+.app-shell:has(.cogni-live-iframe) .floating-ai-window {
+  backdrop-filter: none;
+  background: rgba(12, 16, 28, 0.98);
 }
 
 .cogni-live-container.imax {
@@ -8379,15 +8464,14 @@
 .hud-floating-panel {
   position: absolute;
   z-index: 20;
-  background: rgba(12, 16, 28, 0.94);
-  backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(12, 16, 28, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 14px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: fadeIn 0.18s ease-out;
+  transform: translateZ(0);
 }
 
 .hud-floating-panel.left {
@@ -8417,8 +8501,7 @@
 .hud-mini-pill {
   position: absolute;
   z-index: 22;
-  background: rgba(11, 15, 26, 0.95);
-  backdrop-filter: blur(12px);
+  background: rgba(11, 15, 26, 0.97);
   border: 1px solid rgba(220, 38, 38, 0.55);
   border-radius: 20px;
   padding: 6px 14px;
@@ -8429,8 +8512,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
-  transition: all 0.18s ease;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  transform: translateZ(0);
 }
 
 .hud-mini-pill.left {

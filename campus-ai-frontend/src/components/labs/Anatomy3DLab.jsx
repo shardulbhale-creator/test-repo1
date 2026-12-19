@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 
 // ============================================================================
 // ANATOMICAL PARTS LIBRARY (MATCHED TO COGNI ANATOMY STRUCTURES & ATTACHMENTS)
@@ -1223,42 +1223,53 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
   // Flashcard flip states: { [cardIndex]: boolean }
   const [flippedCards, setFlippedCards] = useState({});
 
-  // Key to force-reload iframe if user clicks reload
+  // Key to force-reload iframe ONLY when user explicitly clicks reload/reset
   const [iframeKey, setIframeKey] = useState(1);
 
-  // Filter presets based on user search
-  const filteredPresets = COGNI_PRESETS.filter((p) => {
-    if (!searchQuery.trim()) return true;
+  // Performance controls: allow pausing/unloading heavy WebGL iframe & track loading state cleanly
+  const [isViewerPaused, setIsViewerPaused] = useState(false);
+  const [loadedIframeSig, setLoadedIframeSig] = useState("");
+  const iframeRef = useRef(null);
+
+  // Memoize expensive searches/filters so UI interactions never stall the main thread
+  const filteredPresets = useMemo(() => {
+    if (!searchQuery.trim()) return COGNI_PRESETS;
     const q = searchQuery.toLowerCase().trim();
-    return (
-      p.label.toLowerCase().includes(q) ||
-      p.system.toLowerCase().includes(q) ||
-      p.region.toLowerCase().includes(q) ||
-      p.latin.toLowerCase().includes(q) ||
-      p.summary.toLowerCase().includes(q) ||
-      p.clinicalHighYield.toLowerCase().includes(q)
+    return COGNI_PRESETS.filter(
+      (p) =>
+        p.label.toLowerCase().includes(q) ||
+        p.system.toLowerCase().includes(q) ||
+        p.region.toLowerCase().includes(q) ||
+        p.latin.toLowerCase().includes(q) ||
+        p.summary.toLowerCase().includes(q) ||
+        p.clinicalHighYield.toLowerCase().includes(q)
     );
-  });
+  }, [searchQuery]);
 
   // Filter parts library for left panel
-  const filteredParts = ANATOMICAL_PARTS_LIBRARY.filter((part) => {
-    if (regionFilter === "all" || regionFilter === "Whole body") return true;
-    return part.region.toLowerCase() === regionFilter.toLowerCase();
-  });
+  const filteredParts = useMemo(() => {
+    if (regionFilter === "all" || regionFilter === "Whole body") {
+      return ANATOMICAL_PARTS_LIBRARY;
+    }
+    return ANATOMICAL_PARTS_LIBRARY.filter(
+      (part) => part.region.toLowerCase() === regionFilter.toLowerCase()
+    );
+  }, [regionFilter]);
 
   // Filter muscle directory based on search
-  const filteredMuscles = HIGH_YIELD_MUSCLES_DIRECTORY.filter((m) => {
-    if (!muscleDirectorySearch.trim()) return true;
+  const filteredMuscles = useMemo(() => {
+    if (!muscleDirectorySearch.trim()) return HIGH_YIELD_MUSCLES_DIRECTORY;
     const q = muscleDirectorySearch.toLowerCase().trim();
-    return (
-      m.name.toLowerCase().includes(q) ||
-      m.region.toLowerCase().includes(q) ||
-      m.action.toLowerCase().includes(q) ||
-      m.origin.toLowerCase().includes(q) ||
-      m.insertion.toLowerCase().includes(q) ||
-      m.clinicalPearl.toLowerCase().includes(q)
+    return HIGH_YIELD_MUSCLES_DIRECTORY.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.region.toLowerCase().includes(q) ||
+        m.action.toLowerCase().includes(q) ||
+        m.origin.toLowerCase().includes(q) ||
+        m.insertion.toLowerCase().includes(q) ||
+        m.clinicalPearl.toLowerCase().includes(q)
     );
-  });
+  }, [muscleDirectorySearch]);
 
   // Handle structure selection from left panel or chips
   // REQUIREMENT: When user selects any part, keep the right info interface open!
@@ -1299,13 +1310,47 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
     setFlippedCards((prev) => ({ ...prev, [index]: !prev[index] }));
   }
 
-  // Construct official Cogni Anatomy 3D Viewer URL
+  // Construct official Cogni Anatomy 3D Viewer URL (body left 100% untouched)
   const cogniViewerUrl =
     activePreset.id === "body-all"
       ? `https://cogni.cards/anatomy/viewer/?lang=en`
       : activePreset.id === "trapezius"
       ? `https://cogni.cards/anatomy/viewer/?preset=muscles&lang=en`
       : `https://cogni.cards/anatomy/viewer/?preset=${activePreset.id}&lang=en`;
+
+  const currentIframeSig = `${iframeKey}:${cogniViewerUrl}`;
+  const isIframeLoading = !isViewerPaused && loadedIframeSig !== currentIframeSig;
+
+  // Ensure iframe releases its WebGL process cleanly when unmounted
+  useEffect(() => {
+    const node = iframeRef.current;
+    return () => {
+      if (node) {
+        try {
+          node.src = "about:blank";
+        } catch {
+          // ignore cross-origin cleanup error
+        }
+      }
+    };
+  }, []);
+
+  // Memoize the iframe element so typing, toggling panels, or flipping flashcards never reconciles it
+  const stableViewerIframe = useMemo(
+    () => (
+      <iframe
+        ref={iframeRef}
+        key={iframeKey}
+        src={cogniViewerUrl}
+        title={`Cogni Anatomy 3D Viewer - ${activePreset.label}`}
+        className="cogni-live-iframe"
+        loading="lazy"
+        onLoad={() => setLoadedIframeSig(currentIframeSig)}
+        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+      />
+    ),
+    [iframeKey, cogniViewerUrl, activePreset.label, currentIframeSig]
+  );
 
   return (
     <div className="lab-page-container expanded-workstation">
@@ -1430,8 +1475,25 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
 
               <button
                 type="button"
+                className={`canvas-hud-btn ${isViewerPaused ? "active" : ""}`}
+                onClick={() => setIsViewerPaused((p) => !p)}
+                title={
+                  isViewerPaused
+                    ? "Resume live 3D Anatomy Viewer"
+                    : "Pause 3D Viewer to reduce CPU/GPU usage & fan noise while studying notes"
+                }
+              >
+                {isViewerPaused ? "▶ Resume 3D" : "⏸ Pause 3D"}
+              </button>
+
+              <button
+                type="button"
                 className="canvas-hud-btn"
-                onClick={() => setIframeKey((k) => k + 1)}
+                onClick={() => {
+                  setIsViewerPaused(false);
+                  setLoadedIframeSig("");
+                  setIframeKey((k) => k + 1);
+                }}
                 title="Reload 3D Viewer"
               >
                 ↻ Reload 3D Model
@@ -1458,14 +1520,31 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
           {/* TAB 1: OFFICIAL COGNI ANATOMY 3D LIVE IFRAME VIEWER WITH FLOATING HUD OVERLAYS */}
           {activeTab === "cogni-live" && (
             <div className={`cogni-live-container ${viewerHeight}`}>
-              <iframe
-                key={iframeKey + activePreset.id}
-                src={cogniViewerUrl}
-                title={`Cogni Anatomy 3D Viewer - ${activePreset.label}`}
-                className="cogni-live-iframe"
-                loading="eager"
-                allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
-              />
+              {isViewerPaused ? (
+                <div className="cogni-paused-placeholder">
+                  <div className="cogni-paused-icon">⏸️</div>
+                  <h3>3D Viewer Paused (Cool &amp; Quiet Mode)</h3>
+                  <p>
+                    The live 3D body is temporarily unloaded to save CPU/GPU, battery, and keep laptop fans quiet while you read the notes below.
+                  </p>
+                  <button
+                    type="button"
+                    className="cogni-resume-btn"
+                    onClick={() => setIsViewerPaused(false)}
+                  >
+                    ▶ Resume Live 3D Body
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {isIframeLoading && (
+                    <div className="cogni-loading-banner" aria-live="polite">
+                      Loading 3D Anatomy Atlas... (Tip: click <strong>Pause 3D</strong> anytime to cool your laptop while reading notes)
+                    </div>
+                  )}
+                  {stableViewerIframe}
+                </>
+              )}
 
               {/* =================================================================
                   FLOATING HUD INTERFACE 1: LEFT ANATOMY SYSTEMS & CONTENTS NAVIGATOR
@@ -1860,7 +1939,6 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
                             className={`hud-camera-pill ${activeCameraAngle === angle.id ? "active" : ""}`}
                             onClick={() => {
                               setActiveCameraAngle(angle.id);
-                              setIframeKey((k) => k + 1);
                             }}
                           >
                             📐 {angle.label}
@@ -2054,7 +2132,11 @@ export default function Anatomy3DLab({ onAwardXp, onSaveNote }) {
                       <button
                         type="button"
                         className="hud-action-btn"
-                        onClick={() => setIframeKey((k) => k + 1)}
+                        onClick={() => {
+                          setActiveCameraAngle("Anterior");
+                          setIsStructureHidden(false);
+                          setIsSeeThrough(false);
+                        }}
                       >
                         <span>🎯</span>
                         <span>Center</span>
