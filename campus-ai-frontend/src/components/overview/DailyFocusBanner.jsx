@@ -1,4 +1,10 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import {
+  calculateRealStreak,
+  formatReadableToday,
+  getCurrentCalendarWeek,
+  getTodayStats,
+} from "../../services/studyActivityService";
 
 // High-yield, domain-exclusive daily pearls (strictly isolated to the active course)
 const DAILY_PEARLS_BY_DEGREE = {
@@ -126,7 +132,13 @@ const DAILY_PEARLS_BY_DEGREE = {
   ],
 };
 
-const WEEK_LABELS = ["M", "T", "W", "T", "F", "S", "S"];
+function getDayOfYearIndex(total) {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), 0, 0);
+  const diff = now - start;
+  const dayNum = Math.floor(diff / 86400000);
+  return dayNum % Math.max(1, total);
+}
 
 export default function DailyFocusBanner({
   currentDegreeProgram,
@@ -144,12 +156,25 @@ export default function DailyFocusBanner({
   onSavePearl,
   onOpenSettings,
 }) {
-  const pearls = useMemo(() => {
-    return DAILY_PEARLS_BY_DEGREE[currentDegreeProgram.id] || DAILY_PEARLS_BY_DEGREE.mbbs;
-  }, [currentDegreeProgram.id]);
+  const pearls = DAILY_PEARLS_BY_DEGREE[currentDegreeProgram.id] || DAILY_PEARLS_BY_DEGREE.mbbs;
 
-  const [pearlIdx, setPearlIdx] = useState(0);
-  const activePearl = pearls[pearlIdx % pearls.length];
+  // Offset starts on today's real calendar day pearl
+  const [pearlOffset, setPearlOffset] = useState(0);
+  const activeIdx = (getDayOfYearIndex(pearls.length) + pearlOffset) % pearls.length;
+  const activePearl = pearls[activeIdx];
+
+  // Real calendar week & live study activity log (zero hardcoded fake streaks!)
+  const activityLog = student.studyActivityLog || {};
+  const weekDays = getCurrentCalendarWeek(activityLog);
+  const realStreak = calculateRealStreak(activityLog);
+  const todayStats = getTodayStats(activityLog);
+  const todayReadable = formatReadableToday();
+
+  const [selectedDayKey, setSelectedDayKey] = useState(null);
+  const inspectedDay =
+    weekDays.find((d) => d.key === selectedDayKey) ||
+    weekDays.find((d) => d.isToday) ||
+    weekDays[weekDays.length - 1];
 
   // Pick next uncompleted module strictly within the active degree
   const completedModules = student.completedModules || [];
@@ -157,21 +182,31 @@ export default function DailyFocusBanner({
   for (const subject of degreeSubjects) {
     const mod = subject.modules.find((m) => !completedModules.includes(m.id));
     if (mod) {
-      nextModuleInfo = { subject, module: mod };
+      const subjectDone = subject.modules.filter((m) => completedModules.includes(m.id)).length;
+      nextModuleInfo = { subject, module: mod, subjectDone, subjectTotal: subject.modules.length };
       break;
     }
   }
   if (!nextModuleInfo && degreeSubjects.length > 0 && degreeSubjects[0].modules.length > 0) {
-    nextModuleInfo = { subject: degreeSubjects[0], module: degreeSubjects[0].modules[0], allDone: true };
+    const first = degreeSubjects[0];
+    nextModuleInfo = {
+      subject: first,
+      module: first.modules[0],
+      subjectDone: first.modules.length,
+      subjectTotal: first.modules.length,
+      allDone: true,
+    };
   }
 
-  // Scholar Level computation from XP
-  const level = Math.max(1, Math.floor((student.quizScore || 0) / 250) + 1);
-  const xpIntoLevel = (student.quizScore || 0) % 250;
+  // Real XP & Level computation
+  const totalXp = Number(student.quizScore) || 0;
+  const level = Math.max(1, Math.floor(totalXp / 250) + 1);
+  const xpIntoLevel = totalXp % 250;
   const levelPct = Math.round((xpIntoLevel / 250) * 100);
 
-  // Visual 7-day activity pulse derived from streakDays
-  const activeDays = Math.min(7, Math.max(1, student.streakDays || 1));
+  // Daily goal progress (based on real daily XP vs configured goal)
+  const dailyXpTarget = Math.max(50, Math.round(((student.dailyGoalMinutes || 90) / 30) * 50));
+  const dailyGoalPct = Math.min(100, Math.round((todayStats.xp / dailyXpTarget) * 100));
 
   function handlePearlAction() {
     if (activePearl.actionType === "lab") onOpenLab();
@@ -187,7 +222,7 @@ export default function DailyFocusBanner({
         <div className="focus-top-row">
           <span className="focus-eyebrow">
             <span className="focus-live-dot" />
-            {currentDegreeProgram.icon} {currentDegreeProgram.shortName.toUpperCase()} · DAILY COMMAND CENTER
+            {currentDegreeProgram.icon} {currentDegreeProgram.shortName.toUpperCase()} · {todayReadable.toUpperCase()}
           </span>
 
           <button
@@ -213,14 +248,14 @@ export default function DailyFocusBanner({
                 type="button"
                 className="pearl-mini-btn"
                 onClick={() => onSavePearl(activePearl.title, activePearl.body, currentDegreeProgram.shortName)}
-                title="Save this high-yield insight to My Notes"
+                title="Save this high-yield insight to My Notes (+10 XP)"
               >
                 + Save Note
               </button>
               <button
                 type="button"
                 className="pearl-mini-btn"
-                onClick={() => setPearlIdx((prev) => (prev + 1) % pearls.length)}
+                onClick={() => setPearlOffset((prev) => prev + 1)}
                 title="Show next high-yield pearl"
               >
                 ↻ Next Insight
@@ -236,7 +271,7 @@ export default function DailyFocusBanner({
               {activePearl.actionLabel} ↗
             </button>
             <span className="pearl-counter">
-              Insight {(pearlIdx % pearls.length) + 1} / {pearls.length}
+              Today&apos;s Insight · {activeIdx + 1} / {pearls.length}
             </span>
           </div>
         </div>
@@ -266,9 +301,9 @@ export default function DailyFocusBanner({
         </div>
       </div>
 
-      {/* RIGHT: PERSONAL MOMENTUM, LEVEL RING & UP-NEXT MODULE */}
+      {/* RIGHT: REAL MOMENTUM, REAL CALENDAR WEEK & UP-NEXT MODULE */}
       <aside className="daily-focus-side">
-        {/* Scholar Level & Streak Card */}
+        {/* Scholar Level & Real Calendar Streak Card */}
         <div className="focus-momentum-card">
           <div className="momentum-head">
             <div className="momentum-avatar-ring">
@@ -277,13 +312,13 @@ export default function DailyFocusBanner({
             <div className="momentum-user-info">
               <div className="momentum-level-pill">LVL {level} SCHOLAR</div>
               <strong>{student.name}</strong>
-              <span>Class of {student.gradYear || "2027"}</span>
+              <span>Today: {todayStats.xp} / {dailyXpTarget} XP · {dailyGoalPct}% daily goal</span>
             </div>
           </div>
 
           <div className="momentum-xp-block">
             <div className="momentum-xp-row">
-              <span>{student.quizScore} XP Total</span>
+              <span>{totalXp} XP Total</span>
               <strong>{250 - xpIntoLevel} XP to Lvl {level + 1}</strong>
             </div>
             <div className="momentum-progress-track">
@@ -291,22 +326,57 @@ export default function DailyFocusBanner({
             </div>
           </div>
 
-          {/* 7-Day Streak Pulse */}
+          {/* REAL CALENDAR-SYNCED MON -> SUN STREAK */}
           <div className="momentum-streak-block">
             <div className="momentum-streak-label">
-              <span>🔥 {student.streakDays} Day Study Streak</span>
+              <span>
+                {realStreak > 0
+                  ? `🔥 ${realStreak} Day Study Streak`
+                  : "🔥 Start Today's Streak"}
+              </span>
               <strong>{degreeProgress}% Syllabus</strong>
             </div>
+
             <div className="streak-days-grid">
-              {WEEK_LABELS.map((lbl, idx) => {
-                const isLit = idx >= 7 - activeDays;
+              {weekDays.map((day) => {
+                const isSelected = inspectedDay && inspectedDay.key === day.key;
                 return (
-                  <div key={`${lbl}-${idx}`} className={`streak-day-dot ${isLit ? "lit" : ""}`}>
-                    <span>{lbl}</span>
-                  </div>
+                  <button
+                    key={day.key}
+                    type="button"
+                    className={`streak-day-dot ${day.isActive ? "lit" : ""} ${day.isToday ? "is-today" : ""} ${day.isFuture ? "is-future" : ""} ${isSelected ? "is-selected" : ""}`}
+                    onClick={() => setSelectedDayKey(day.key)}
+                    title={`${day.formattedDate}: ${day.isActive ? `${day.xp} XP · ${day.actions} study actions` : "No study activity yet"}`}
+                  >
+                    <span className="sd-letter">{day.shortLabel}</span>
+                    <span className="sd-date">{day.dateNumber}</span>
+                  </button>
                 );
               })}
             </div>
+
+            {/* Live Breakdown for Selected Real Calendar Day */}
+            {inspectedDay && (
+              <div className="streak-day-detail">
+                <strong>
+                  {inspectedDay.isToday ? `Today (${inspectedDay.formattedDate})` : inspectedDay.formattedDate}:
+                </strong>{" "}
+                {inspectedDay.isActive ? (
+                  <span>
+                    {inspectedDay.xp} XP · {inspectedDay.actions} action{inspectedDay.actions === 1 ? "" : "s"}
+                    {inspectedDay.modules > 0 ? ` · ${inspectedDay.modules} mod` : ""}
+                    {inspectedDay.quizzes > 0 ? ` · ${inspectedDay.quizzes} quiz` : ""}
+                    {inspectedDay.notes > 0 ? ` · ${inspectedDay.notes} note` : ""}
+                    {inspectedDay.labs > 0 ? ` · ${inspectedDay.labs} lab` : ""}
+                    {inspectedDay.ai > 0 ? ` · ${inspectedDay.ai} AI` : ""}
+                  </span>
+                ) : inspectedDay.isFuture ? (
+                  <span>Upcoming day</span>
+                ) : (
+                  <span>No activity yet — complete a module, quiz, note, or lab!</span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -325,7 +395,8 @@ export default function DailyFocusBanner({
             </div>
             <h4>{nextModuleInfo.module.title}</h4>
             <p>
-              {nextModuleInfo.subject.icon} {nextModuleInfo.subject.title} · {degreeCompletedCount}/{totalModules} modules done
+              {nextModuleInfo.subject.icon} {nextModuleInfo.subject.title} ·{" "}
+              {nextModuleInfo.subjectDone}/{nextModuleInfo.subjectTotal} in subject ({degreeCompletedCount}/{totalModules} total)
             </p>
             <span className="upnext-cta">Resume Study Material ↗</span>
           </button>

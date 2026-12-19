@@ -5,6 +5,7 @@ import {
   pushCloudData,
   signOutSession,
 } from "../../services/cloudSyncService";
+import { calculateRealStreak } from "../../services/studyActivityService";
 
 export default function TopRightProfileMenu({
   student,
@@ -122,7 +123,7 @@ export default function TopRightProfileMenu({
               <span>XP Score</span>
             </div>
             <div className="dropdown-stat-chip">
-              <strong>🔥 {student.streakDays}d</strong>
+              <strong>🔥 {calculateRealStreak(student.studyActivityLog)}d</strong>
               <span>Streak</span>
             </div>
             <div className="dropdown-stat-chip">

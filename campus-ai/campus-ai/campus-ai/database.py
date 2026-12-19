@@ -264,6 +264,15 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
             (2, "tokens_normalized_progress_quiz_ai_history", utc_now_iso()),
         )
 
+    # Migration 3: Real calendar-synced daily study activity log on progress table
+    if 3 not in applied:
+        if not _column_exists(conn, "progress", "study_activity_log"):
+            conn.execute("ALTER TABLE progress ADD COLUMN study_activity_log TEXT NOT NULL DEFAULT '{}'")
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (3, "progress_study_activity_log", utc_now_iso()),
+        )
+
 
 def _seed_demo_scholars(conn: sqlite3.Connection) -> None:
     now = utc_now_iso()
@@ -429,6 +438,20 @@ def get_completed_modules(conn: sqlite3.Connection, email: str) -> list[str]:
         (email,),
     ).fetchall()
     return [r["module_id"] for r in rows]
+
+
+def get_study_activity_log(conn: sqlite3.Connection, email: str) -> dict:
+    row = conn.execute(
+        "SELECT study_activity_log FROM progress WHERE user_email = ?",
+        (email,),
+    ).fetchone()
+    if not row or not row["study_activity_log"]:
+        return {}
+    try:
+        parsed = json.loads(row["study_activity_log"])
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
 
 
 def get_user_notes(conn: sqlite3.Connection, email: str) -> list[sqlite3.Row]:

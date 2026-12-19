@@ -198,5 +198,9 @@ export function sanitizeUser(record) {
     quizScore: record.quizScore ?? 100,
     role: record.role || "student",
     completedModules: Array.isArray(record.completedModules) ? record.completedModules : [],
+    studyActivityLog:
+      record.studyActivityLog && typeof record.studyActivityLog === "object"
+        ? record.studyActivityLog
+        : {},
   };
 }

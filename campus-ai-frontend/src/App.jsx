@@ -20,6 +20,10 @@ import ToastContainer from "./components/common/ToastContainer";
 import CommandPaletteModal from "./components/navigation/CommandPaletteModal";
 import DailyFocusBanner from "./components/overview/DailyFocusBanner";
 import ProfileSettingsPage from "./components/profile/ProfileSettingsPage";
+import {
+  calculateRealStreak,
+  recordStudyEvent,
+} from "./services/studyActivityService";
 
 function App() {
   // Navigation State
@@ -155,9 +159,10 @@ function App() {
       degree: "BTech / BS (Computer Science & AI)",
       degreeId: "btech-cs",
       gradYear: "2027",
-      completedModules: ["py-1"],
-      quizScore: 280,
-      streakDays: 6,
+      completedModules: [],
+      quizScore: 0,
+      streakDays: 0,
+      studyActivityLog: {},
       avatar: "👨‍💻",
     };
   });
@@ -432,6 +437,9 @@ function App() {
     return [...dynamicQuizzes, ...filteredQuizQuestions];
   }, [dynamicQuizzes, filteredQuizQuestions]);
 
+  // Always derive displayed streak from the REAL calendar activity log
+  const realStreakDays = calculateRealStreak(student.studyActivityLog);
+
   // Toggle Module Completion
   function toggleModuleCompletion(moduleId) {
     const isDone = student.completedModules.includes(moduleId);
@@ -439,16 +447,22 @@ function App() {
       ? student.completedModules.filter((id) => id !== moduleId)
       : [...student.completedModules, moduleId];
 
-    const xpDiff = isDone ? -25 : 25;
-    const updatedStudent = {
-      ...student,
-      completedModules: updatedModules,
-      quizScore: Math.max(0, student.quizScore + xpDiff),
-    };
+    const updatedStudent = isDone
+      ? {
+          ...student,
+          completedModules: updatedModules,
+          quizScore: Math.max(0, (Number(student.quizScore) || 0) - 25),
+          streakDays: calculateRealStreak(student.studyActivityLog),
+        }
+      : recordStudyEvent(
+          { ...student, completedModules: updatedModules },
+          "module",
+          25
+        );
     saveStudent(updatedStudent);
     triggerBackgroundSync(updatedStudent, notes);
     if (!isDone) {
-      showToast("xp", "Module Completed (+25 XP)", "Keep up the momentum!");
+      showToast("xp", "Module Completed (+25 XP)", "Today's streak & syllabus progress updated!");
     } else {
       showToast("info", "Module Incomplete", "Module marked as incomplete.");
     }
@@ -469,14 +483,12 @@ function App() {
     if (quizAnswers[qKey] !== undefined) return; // already answered
     setQuizAnswers((prev) => ({ ...prev, [qKey]: chosenIndex }));
 
-    if (chosenIndex === correctIndex) {
-      const updated = {
-        ...student,
-        quizScore: student.quizScore + 50,
-      };
-      saveStudent(updated);
-      triggerBackgroundSync(updated, notes);
-      showToast("xp", "Correct (+50 XP)!", "Knowledge XP added to your academic profile.");
+    const isCorrect = chosenIndex === correctIndex;
+    const updated = recordStudyEvent(student, "quiz", isCorrect ? 50 : 0);
+    saveStudent(updated);
+    triggerBackgroundSync(updated, notes);
+    if (isCorrect) {
+      showToast("xp", "Correct (+50 XP)!", "Today's streak & XP updated live!");
     }
   }
 
@@ -559,9 +571,15 @@ function App() {
     }
 
     saveNotes(updatedNotes);
-    triggerBackgroundSync(student, updatedNotes);
+    const updatedStudent = editingNoteId === null ? recordStudyEvent(student, "note", 10) : student;
+    if (editingNoteId === null) saveStudent(updatedStudent);
+    triggerBackgroundSync(updatedStudent, updatedNotes);
     setIsNoteEditorOpen(false);
-    showToast("success", editingNoteId !== null ? "Note Updated" : "Note Created", `"${noteTitle.trim()}" saved to your study notebook.`);
+    showToast(
+      "success",
+      editingNoteId !== null ? "Note Updated" : "Note Created (+10 XP)",
+      `"${noteTitle.trim()}" saved & logged in today's study progress.`
+    );
   }
 
   function togglePinNote(noteId) {
@@ -663,6 +681,9 @@ function App() {
           text: data.answer || "Here is what I found for you.",
         },
       ]);
+      const updatedStudent = recordStudyEvent(student, "ai", 5);
+      saveStudent(updatedStudent);
+      triggerBackgroundSync(updatedStudent, notes);
     } catch {
       // Intelligent Contextual Academic Fallback for all disciplines
       const fallbackAnswer = generateStudyFallback(
@@ -1045,8 +1066,12 @@ function App() {
       createdAt: now,
       updatedAt: now,
     };
-    saveNotes([newNote, ...notes]);
-    showToast("success", "Saved to Notebook", `"${title}" has been saved to My Notes.`);
+    const updatedNotes = [newNote, ...notes];
+    saveNotes(updatedNotes);
+    const updatedStudent = recordStudyEvent(student, "note", 10);
+    saveStudent(updatedStudent);
+    triggerBackgroundSync(updatedStudent, updatedNotes);
+    showToast("success", "Saved to Notebook (+10 XP)", `"${title}" saved & logged in today's progress.`);
   }
 
   return (
@@ -1258,8 +1283,8 @@ function App() {
           </button>
 
           <div className="topbar-actions">
-            <div className="streak-badge" title={`${student.streakDays} Day Academic Streak`}>
-              🔥 {student.streakDays}<span className="pill-unit-full"> Day Streak</span><span className="pill-unit-short">d</span>
+            <div className="streak-badge" title={realStreakDays > 0 ? `${realStreakDays} Consecutive Day Study Streak` : "Complete a module, quiz, note, or lab today to start your streak"}>
+              🔥 {realStreakDays}<span className="pill-unit-full"> Day Streak</span><span className="pill-unit-short">d</span>
             </div>
             <div className="xp-badge" title={`${student.quizScore} Knowledge XP Score`}>
               ⚡ {student.quizScore} XP
@@ -1316,6 +1341,10 @@ function App() {
               onOpenSubject={(subjectId) => {
                 setOverviewSubjectId(subjectId);
                 setOverviewActiveTab("modules");
+                setTimeout(() => {
+                  const el = document.getElementById("overview-study-material-anchor");
+                  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                }, 60);
               }}
               onOpenQuiz={() => openPage("Quiz Lab")}
               onOpenNewNote={() => openNewNoteEditor(currentDegreeProgram.shortName)}
@@ -1328,6 +1357,7 @@ function App() {
             />
 
             {/* 3. STUDY MATERIAL & SYLLABUS DIRECT EXPLORER */}
+            <div id="overview-study-material-anchor" />
             {overviewSubjectId && currentOverviewSubject ? (
               /* INLINE SUBJECT STUDY MATERIAL & SYLLABUS VIEWER */
               <section className="overview-subject-detail-view">
@@ -2903,9 +2933,11 @@ function App() {
             {selectedDegreeId === "btech-cs" && (
               <CodeStudioLab
                 student={student}
-                onAwardXp={(xp) =>
-                  saveStudent({ ...student, quizScore: student.quizScore + xp })
-                }
+                onAwardXp={(xp) => {
+                  const updated = recordStudyEvent(student, "lab", xp);
+                  saveStudent(updated);
+                  triggerBackgroundSync(updated, notes);
+                }}
                 onSaveNote={(title, content, sub) =>
                   saveContentToNotes(title, content, sub)
                 }
@@ -2914,9 +2946,11 @@ function App() {
 
             {selectedDegreeId === "mbbs" && (
               <Anatomy3DLab
-                onAwardXp={(xp) =>
-                  saveStudent({ ...student, quizScore: student.quizScore + xp })
-                }
+                onAwardXp={(xp) => {
+                  const updated = recordStudyEvent(student, "lab", xp);
+                  saveStudent(updated);
+                  triggerBackgroundSync(updated, notes);
+                }}
                 onSaveNote={(title, content, sub) =>
                   saveContentToNotes(title, content, sub)
                 }
@@ -2925,9 +2959,11 @@ function App() {
 
             {selectedDegreeId === "llb" && (
               <MootCourtLab
-                onAwardXp={(xp) =>
-                  saveStudent({ ...student, quizScore: student.quizScore + xp })
-                }
+                onAwardXp={(xp) => {
+                  const updated = recordStudyEvent(student, "lab", xp);
+                  saveStudent(updated);
+                  triggerBackgroundSync(updated, notes);
+                }}
                 onSaveNote={(title, content, sub) =>
                   saveContentToNotes(title, content, sub)
                 }
@@ -2936,9 +2972,11 @@ function App() {
 
             {selectedDegreeId === "mba" && (
               <FinanceLab
-                onAwardXp={(xp) =>
-                  saveStudent({ ...student, quizScore: student.quizScore + xp })
-                }
+                onAwardXp={(xp) => {
+                  const updated = recordStudyEvent(student, "lab", xp);
+                  saveStudent(updated);
+                  triggerBackgroundSync(updated, notes);
+                }}
                 onSaveNote={(title, content, sub) =>
                   saveContentToNotes(title, content, sub)
                 }
@@ -2947,9 +2985,11 @@ function App() {
 
             {selectedDegreeId === "psychology" && (
               <PsychologyLab
-                onAwardXp={(xp) =>
-                  saveStudent({ ...student, quizScore: student.quizScore + xp })
-                }
+                onAwardXp={(xp) => {
+                  const updated = recordStudyEvent(student, "lab", xp);
+                  saveStudent(updated);
+                  triggerBackgroundSync(updated, notes);
+                }}
                 onSaveNote={(title, content, sub) =>
                   saveContentToNotes(title, content, sub)
                 }

@@ -107,6 +107,10 @@ export default async function handler(req, res) {
         completedModules: Array.isArray(incomingStudent.completedModules)
           ? [...new Set(incomingStudent.completedModules.map((m) => String(m).trim()).filter(Boolean))]
           : user.completedModules,
+        studyActivityLog:
+          incomingStudent.studyActivityLog && typeof incomingStudent.studyActivityLog === "object"
+            ? { ...(user.studyActivityLog || {}), ...incomingStudent.studyActivityLog }
+            : user.studyActivityLog || {},
         notes: mergedNotes,
         deletedNoteIds: Array.from(deletedSet).slice(-500),
         syncedAt: now,

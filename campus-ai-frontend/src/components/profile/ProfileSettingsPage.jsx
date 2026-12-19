@@ -5,6 +5,7 @@ import {
   pushCloudData,
   signOutSession,
 } from "../../services/cloudSyncService";
+import { calculateRealStreak } from "../../services/studyActivityService";
 
 const AVATAR_OPTIONS = ["🩺", "🧬", "👨‍💻", "⚖️", "💼", "🧠", "🎓", "🚀", "🔬", "📚", "⚡", "✨"];
 
@@ -41,6 +42,7 @@ export default function ProfileSettingsPage({
   const level = Math.max(1, Math.floor((student.quizScore || 0) / 250) + 1);
   const xpIntoLevel = (student.quizScore || 0) % 250;
   const levelPct = Math.round((xpIntoLevel / 250) * 100);
+  const realStreak = calculateRealStreak(student.studyActivityLog);
 
   const programCareers = useMemo(
     () => careerPaths.filter((cp) => cp.degreeId === currentDegreeProgram.id),
@@ -175,8 +177,10 @@ export default function ProfileSettingsPage({
 
           <div className="pstat-card">
             <span className="pstat-label">Daily Streak</span>
-            <strong className="pstat-val">🔥 {student.streakDays} Days</strong>
-            <span className="pstat-sub">Consistent retrieval practice</span>
+            <strong className="pstat-val">🔥 {realStreak} Day{realStreak === 1 ? "" : "s"}</strong>
+            <span className="pstat-sub">
+              {realStreak > 0 ? "Synced to real calendar days" : "Complete a study action today!"}
+            </span>
           </div>
 
           <div className="pstat-card">

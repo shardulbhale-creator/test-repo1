@@ -22,6 +22,7 @@ from database import (
     check_db_health,
     get_completed_modules,
     get_db,
+    get_study_activity_log,
     get_user_notes,
     init_db,
     utc_now_iso,
@@ -202,6 +203,7 @@ def _issue_session_bundle(conn, user_row, request: Request) -> Dict[str, Any]:
     conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, user_id))
 
     completed = get_completed_modules(conn, email)
+    activity_log = get_study_activity_log(conn, email)
     notes = [serialize_note(n) for n in get_user_notes(conn, email)]
 
     return {
@@ -211,7 +213,7 @@ def _issue_session_bundle(conn, user_row, request: Request) -> Dict[str, Any]:
         "refreshToken": raw_refresh,
         "tokenType": "bearer",
         "expiresIn": settings.ACCESS_TOKEN_TTL_SECONDS,
-        "user": serialize_user(user_row, completed),
+        "user": serialize_user(user_row, completed, activity_log),
         "notes": notes,
         "syncedAt": now,
     }
@@ -811,12 +813,13 @@ def sync(
             if not user_row:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
             completed = get_completed_modules(conn, auth_email)
+            activity_log = get_study_activity_log(conn, auth_email)
             notes = [serialize_note(n) for n in get_user_notes(conn, auth_email)]
             return {
                 "status": "synced",
                 "syncedAt": now,
                 "data": {
-                    "student": serialize_user(user_row, completed),
+                    "student": serialize_user(user_row, completed, activity_log),
                     "notes": notes,
                 },
             }
@@ -853,6 +856,19 @@ def sync(
                     auth_email,
                 ),
             )
+
+            if isinstance(student.get("studyActivityLog"), dict):
+                activity_json = json.dumps(student["studyActivityLog"])
+                conn.execute(
+                    """
+                    INSERT INTO progress (user_email, completed_modules, quiz_answers, study_activity_log, last_synced_at)
+                    VALUES (?, '[]', '{}', ?, ?)
+                    ON CONFLICT(user_email) DO UPDATE SET
+                        study_activity_log = excluded.study_activity_log,
+                        last_synced_at = excluded.last_synced_at
+                    """,
+                    (auth_email, activity_json, now),
+                )
 
             if isinstance(student.get("completedModules"), list):
                 clean_mods = sorted({str(m).strip() for m in student["completedModules"] if str(m).strip()})

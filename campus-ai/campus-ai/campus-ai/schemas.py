@@ -173,7 +173,7 @@ class ConversationCreateRequest(BaseModel):
     degreeId: Optional[str] = Field(default="btech-cs", max_length=40)
 
 
-def serialize_user(row: Any, completed_modules: List[str]) -> Dict[str, Any]:
+def serialize_user(row: Any, completed_modules: List[str], study_activity_log: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Never expose password_hash or internal fields."""
     return {
         "id": row["id"],
@@ -188,6 +188,7 @@ def serialize_user(row: Any, completed_modules: List[str]) -> Dict[str, Any]:
         "quizScore": row["quiz_score"],
         "role": row["role"] if "role" in row.keys() else "student",
         "completedModules": completed_modules,
+        "studyActivityLog": study_activity_log if isinstance(study_activity_log, dict) else {},
     }
 
 
