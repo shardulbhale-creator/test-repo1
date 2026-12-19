@@ -194,8 +194,10 @@ export function sanitizeUser(record) {
     careerPath: record.careerPath,
     gradYear: record.gradYear,
     avatar: record.avatar,
-    streakDays: record.streakDays ?? 1,
-    quizScore: record.quizScore ?? 100,
+    bio: record.bio || "",
+    dailyGoalMinutes: Number.isFinite(record.dailyGoalMinutes) ? record.dailyGoalMinutes : 90,
+    streakDays: record.streakDays ?? 0,
+    quizScore: record.quizScore ?? 0,
     role: record.role || "student",
     completedModules: Array.isArray(record.completedModules) ? record.completedModules : [],
     studyActivityLog:

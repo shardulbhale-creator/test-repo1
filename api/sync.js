@@ -97,6 +97,12 @@ export default async function handler(req, res) {
 
       const updatedUser = {
         ...user,
+        name: incomingStudent.name ? String(incomingStudent.name).trim().slice(0, 120) : user.name,
+        bio: incomingStudent.bio !== undefined ? String(incomingStudent.bio).trim().slice(0, 280) : user.bio || "",
+        dailyGoalMinutes:
+          Number.isFinite(Number(incomingStudent.dailyGoalMinutes))
+            ? Number(incomingStudent.dailyGoalMinutes)
+            : user.dailyGoalMinutes || 90,
         degreeId: incomingStudent.degreeId ?? user.degreeId,
         degree: incomingStudent.degree ?? user.degree,
         careerPath: incomingStudent.careerPath ?? user.careerPath,

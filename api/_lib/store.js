@@ -205,6 +205,15 @@ export async function saveUser(record) {
   return updated;
 }
 
+export async function deleteUserByEmail(email) {
+  const key = `user:${email}`;
+  if (PERSISTENCE_MODE === "upstash-redis") {
+    await redisCommand(["DEL", key]);
+    return;
+  }
+  getMemoryStore().delete(key);
+}
+
 export async function getUserSyncData(email) {
   const user = await getUserByEmail(email);
   return user;

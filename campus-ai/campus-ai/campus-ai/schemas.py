@@ -79,6 +79,12 @@ class ProfileUpdateRequest(BaseModel):
     careerPath: Optional[str] = Field(default=None, max_length=80)
     gradYear: Optional[str] = Field(default=None, max_length=12)
     avatar: Optional[str] = Field(default=None, max_length=16)
+    bio: Optional[str] = Field(default=None, max_length=280)
+    dailyGoalMinutes: Optional[int] = Field(default=None, ge=15, le=720)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -175,6 +181,7 @@ class ConversationCreateRequest(BaseModel):
 
 def serialize_user(row: Any, completed_modules: List[str], study_activity_log: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Never expose password_hash or internal fields."""
+    keys = row.keys()
     return {
         "id": row["id"],
         "name": row["name"],
@@ -184,9 +191,11 @@ def serialize_user(row: Any, completed_modules: List[str], study_activity_log: O
         "careerPath": row["career_path"],
         "gradYear": row["grad_year"],
         "avatar": row["avatar"],
+        "bio": row["bio"] if "bio" in keys else "",
+        "dailyGoalMinutes": row["daily_goal_minutes"] if "daily_goal_minutes" in keys else 90,
         "streakDays": row["streak_days"],
         "quizScore": row["quiz_score"],
-        "role": row["role"] if "role" in row.keys() else "student",
+        "role": row["role"] if "role" in keys else "student",
         "completedModules": completed_modules,
         "studyActivityLog": study_activity_log if isinstance(study_activity_log, dict) else {},
     }

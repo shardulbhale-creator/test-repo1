@@ -25,15 +25,17 @@ from database import (
     get_study_activity_log,
     get_user_notes,
     init_db,
+    log_audit_event,
     utc_now_iso,
 )
-from rate_limit import enforce_rate_limit
+from rate_limit import enforce_rate_limit, get_client_ip
 from schemas import (
     AuthActionRequest,
     ChangePasswordRequest,
     ChatRequest,
     CodeRequest,
     ConversationCreateRequest,
+    DeleteAccountRequest,
     DemoLoginRequest,
     LoginRequest,
     ModuleToggleRequest,
@@ -165,7 +167,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
     msg = first.get("msg", "Invalid request payload.")
     detail = f"{loc}: {msg}" if loc else msg
-    return _error_response(request, status.HTTP_422_UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", detail)
+    return _error_response(request, 422, "VALIDATION_ERROR", detail)
 
 
 @app.exception_handler(Exception)
@@ -272,25 +274,57 @@ def _register_user(conn, payload: RegisterRequest, request: Request) -> Dict[str
     )
 
     user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    log_audit_event(
+        conn,
+        "register",
+        user_email=payload.email,
+        ip_address=get_client_ip(request),
+        request_id=getattr(request.state, "request_id", ""),
+        metadata={"degreeId": payload.degreeId},
+    )
     bundle = _issue_session_bundle(conn, user_row, request)
     bundle["message"] = f"Account successfully created for {payload.name}!"
     return bundle
 
 
 def _login_user(conn, email: str, password: str, request: Request) -> Dict[str, Any]:
+    enforce_rate_limit(request, "login-account", 10, 60, subject_key=f"{get_client_ip(request)}:{email}")
     user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
     if not user_row or not user_row["is_active"]:
+        log_audit_event(
+            conn,
+            "login_failed",
+            user_email=email,
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+            metadata={"reason": "not_found_or_inactive"},
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
     if not verify_password(password, user_row["password_hash"]):
+        log_audit_event(
+            conn,
+            "login_failed",
+            user_email=email,
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+            metadata={"reason": "bad_password"},
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
+    log_audit_event(
+        conn,
+        "login",
+        user_email=email,
+        ip_address=get_client_ip(request),
+        request_id=getattr(request.state, "request_id", ""),
+    )
     bundle = _issue_session_bundle(conn, user_row, request)
     bundle["message"] = f"Welcome back, {user_row['name']}!"
     return bundle
@@ -431,7 +465,11 @@ def get_me(claims: Dict[str, Any] = Depends(require_auth_claims)):
         if not user_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
         return {
-            "user": serialize_user(user_row, get_completed_modules(conn, user_row["email"])),
+            "user": serialize_user(
+                user_row,
+                get_completed_modules(conn, user_row["email"]),
+                get_study_activity_log(conn, user_row["email"]),
+            ),
             "notesCount": conn.execute(
                 "SELECT COUNT(*) AS c FROM notes WHERE user_email = ? AND deleted_at IS NULL",
                 (user_row["email"],),
@@ -440,14 +478,16 @@ def get_me(claims: Dict[str, Any] = Depends(require_auth_claims)):
 
 
 @app.patch("/api/auth/me")
-def update_me(payload: ProfileUpdateRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+def update_me(payload: ProfileUpdateRequest, request: Request, claims: Dict[str, Any] = Depends(require_auth_claims)):
     updates = {
-        "name": payload.name,
+        "name": payload.name.strip() if payload.name else None,
         "degree_id": payload.degreeId,
         "degree": payload.degree,
         "career_path": payload.careerPath,
         "grad_year": payload.gradYear,
         "avatar": payload.avatar,
+        "bio": payload.bio.strip() if payload.bio is not None else None,
+        "daily_goal_minutes": payload.dailyGoalMinutes,
     }
     fields = {k: v for k, v in updates.items() if v is not None}
     if not fields:
@@ -462,14 +502,26 @@ def update_me(payload: ProfileUpdateRequest, claims: Dict[str, Any] = Depends(re
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
         if not user_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        log_audit_event(
+            conn,
+            "profile_updated",
+            user_email=user_row["email"],
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+            metadata={"fields": list(fields.keys())},
+        )
         return {
             "success": True,
-            "user": serialize_user(user_row, get_completed_modules(conn, user_row["email"])),
+            "user": serialize_user(
+                user_row,
+                get_completed_modules(conn, user_row["email"]),
+                get_study_activity_log(conn, user_row["email"]),
+            ),
         }
 
 
 @app.post("/api/auth/change-password")
-def change_password(payload: ChangePasswordRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+def change_password(payload: ChangePasswordRequest, request: Request, claims: Dict[str, Any] = Depends(require_auth_claims)):
     with get_db() as conn:
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
         if not user_row or not verify_password(payload.currentPassword, user_row["password_hash"]):
@@ -485,7 +537,145 @@ def change_password(payload: ChangePasswordRequest, claims: Dict[str, Any] = Dep
             "UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
             (now, claims["sub"]),
         )
+        log_audit_event(
+            conn,
+            "password_changed",
+            user_email=user_row["email"],
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+        )
         return {"success": True, "message": "Password updated. Please sign in again on other devices."}
+
+
+# =============================================================================
+# SERVER-COMPUTED ANALYTICS, GDPR EXPORT & ACCOUNT DELETION
+# =============================================================================
+@app.get("/api/stats")
+def get_account_stats(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    email = claims["email"]
+    with get_db() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+
+        completed = get_completed_modules(conn, email)
+        activity_log = get_study_activity_log(conn, email)
+        notes_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM notes WHERE user_email = ? AND deleted_at IS NULL", (email,)
+        ).fetchone()["c"]
+        quiz_rows = conn.execute(
+            "SELECT is_correct, xp_awarded FROM quiz_attempts WHERE user_email = ?", (email,)
+        ).fetchall()
+        total_attempts = len(quiz_rows)
+        correct_attempts = sum(1 for r in quiz_rows if r["is_correct"])
+        active_days_count = sum(
+            1
+            for entry in activity_log.values()
+            if isinstance(entry, dict) and ((entry.get("actions") or 0) > 0 or (entry.get("xp") or 0) > 0)
+        )
+        conv_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM ai_conversations WHERE user_email = ?", (email,)
+        ).fetchone()["c"]
+        plans_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM study_plans WHERE user_email = ?", (email,)
+        ).fetchone()["c"]
+
+        return {
+            "email": email,
+            "degreeId": user_row["degree_id"],
+            "quizScore": user_row["quiz_score"],
+            "streakDays": user_row["streak_days"],
+            "completedModulesCount": len(completed),
+            "notesCount": notes_count,
+            "activeStudyDays": active_days_count,
+            "quizAttemptsTotal": total_attempts,
+            "quizAttemptsCorrect": correct_attempts,
+            "quizAccuracyPct": round((correct_attempts / total_attempts) * 100, 1) if total_attempts else 0.0,
+            "conversationsCount": conv_count,
+            "studyPlansCount": plans_count,
+            "studyActivityLog": activity_log,
+        }
+
+
+@app.get("/api/account/export")
+def export_account_data(request: Request, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    email = claims["email"]
+    with get_db() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+        completed = get_completed_modules(conn, email)
+        activity_log = get_study_activity_log(conn, email)
+        notes = [serialize_note(n) for n in get_user_notes(conn, email)]
+        attempts = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM quiz_attempts WHERE user_email = ?", (email,)).fetchall()
+        ]
+        conversations = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM ai_conversations WHERE user_email = ?", (email,)).fetchall()
+        ]
+        plans = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM study_plans WHERE user_email = ?", (email,)).fetchall()
+        ]
+        log_audit_event(
+            conn,
+            "account_exported",
+            user_email=email,
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+        )
+        return {
+            "appName": settings.APP_NAME,
+            "exportedAt": utc_now_iso(),
+            "user": serialize_user(user_row, completed, activity_log),
+            "notes": notes,
+            "quizAttempts": attempts,
+            "conversations": conversations,
+            "studyPlans": plans,
+        }
+
+
+@app.delete("/api/account")
+def delete_account(payload: DeleteAccountRequest, request: Request, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    email = claims["email"]
+    with get_db() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+        if not user_row or not verify_password(payload.password, user_row["password_hash"]):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Password confirmation failed.",
+            )
+
+        # Cascade wipe user-owned rows across all tables
+        conn.execute("DELETE FROM ai_messages WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM ai_conversations WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM study_plans WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM quiz_attempts WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM module_progress WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM progress WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM notes WHERE user_email = ?", (email,))
+        conn.execute("DELETE FROM refresh_tokens WHERE user_id = ?", (claims["sub"],))
+        conn.execute("DELETE FROM users WHERE id = ?", (claims["sub"],))
+        log_audit_event(
+            conn,
+            "account_deleted",
+            user_email=email,
+            ip_address=get_client_ip(request),
+            request_id=getattr(request.state, "request_id", ""),
+        )
+        return {"success": True, "message": "Account and all associated data permanently deleted."}
+
+
+@app.get("/api/account/audit-logs")
+def get_my_audit_logs(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, event, ip_address, request_id, metadata, created_at FROM audit_logs WHERE user_email = ? ORDER BY created_at DESC LIMIT 50",
+            (claims["email"],),
+        ).fetchall()
+        return {"logs": [dict(r) for r in rows]}
 
 
 # =============================================================================
@@ -834,22 +1024,28 @@ def sync(
             conn.execute(
                 """
                 UPDATE users
-                SET degree_id = COALESCE(?, degree_id),
+                SET name = COALESCE(?, name),
+                    degree_id = COALESCE(?, degree_id),
                     degree = COALESCE(?, degree),
                     career_path = COALESCE(?, career_path),
                     grad_year = COALESCE(?, grad_year),
                     avatar = COALESCE(?, avatar),
+                    bio = COALESCE(?, bio),
+                    daily_goal_minutes = COALESCE(?, daily_goal_minutes),
                     streak_days = COALESCE(?, streak_days),
                     quiz_score = COALESCE(?, quiz_score),
                     updated_at = ?
                 WHERE email = ?
                 """,
                 (
+                    student.get("name"),
                     student.get("degreeId"),
                     student.get("degree"),
                     student.get("careerPath"),
                     student.get("gradYear"),
                     student.get("avatar"),
+                    student.get("bio"),
+                    student.get("dailyGoalMinutes"),
                     student.get("streakDays"),
                     student.get("quizScore"),
                     now,

@@ -321,8 +321,41 @@ export async function pullCloudData(email) {
   }
 }
 
+const PENDING_DELETES_KEY = "campus-ai-pending-deletes";
+
+export function getPendingDeletedNoteIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_DELETES_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function queueDeletedNoteIds(ids = []) {
+  if (!Array.isArray(ids) || ids.length === 0) return getPendingDeletedNoteIds();
+  const merged = [...new Set([...getPendingDeletedNoteIds(), ...ids.map(String).filter(Boolean)])];
+  try {
+    localStorage.setItem(PENDING_DELETES_KEY, JSON.stringify(merged.slice(-500)));
+  } catch {
+    // ignore storage errors
+  }
+  return merged;
+}
+
+function clearPendingDeletedNoteIds() {
+  try {
+    localStorage.removeItem(PENDING_DELETES_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export async function pushCloudData(email, student, notes, deletedNoteIds = []) {
   if (!email) return { success: false, reason: "No email" };
+
+  // Persist deletes in offline queue BEFORE attempting network call
+  const allDeletedIds = queueDeletedNoteIds(deletedNoteIds);
 
   if (!getAuthToken()) {
     const now = new Date().toISOString();
@@ -339,13 +372,14 @@ export async function pushCloudData(email, student, notes, deletedNoteIds = []) 
         payload: {
           student,
           notes,
-          deletedNoteIds,
+          deletedNoteIds: allDeletedIds,
         },
       }),
     });
 
     if (res.ok) {
       const data = await res.json();
+      clearPendingDeletedNoteIds();
       localStorage.setItem("campus-ai-last-sync", data.syncedAt || new Date().toISOString());
       return {
         success: true,
@@ -363,12 +397,44 @@ export async function pushCloudData(email, student, notes, deletedNoteIds = []) 
       error: extractErrorMessage(errData, "Cloud sync rejected."),
     };
   } catch (err) {
-    console.warn("Cloud push sync failed; saved locally to device:", err);
+    console.warn("Cloud push sync failed; queued locally for next reconnect:", err);
   }
 
   const now = new Date().toISOString();
   localStorage.setItem("campus-ai-last-sync", now);
-  return { success: true, syncedAt: now, cloud: false };
+  return { success: true, syncedAt: now, cloud: false, queuedOffline: true };
+}
+
+export async function changeAccountPassword(currentPassword, newPassword) {
+  try {
+    const res = await authorizedFetch(AUTH_API_URL, {
+      method: "POST",
+      body: JSON.stringify({ action: "change-password", currentPassword, newPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return { success: true, message: data.message || "Password updated." };
+    return { success: false, error: extractErrorMessage(data, "Password change failed.") };
+  } catch {
+    return { success: false, error: "Server unreachable." };
+  }
+}
+
+export async function deleteAccountFromCloud(password) {
+  try {
+    const res = await authorizedFetch(AUTH_API_URL, {
+      method: "POST",
+      body: JSON.stringify({ action: "delete-account", password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      clearSessionTokens();
+      clearPendingDeletedNoteIds();
+      return { success: true, message: data.message || "Account deleted." };
+    }
+    return { success: false, error: extractErrorMessage(data, "Account deletion failed.") };
+  } catch {
+    return { success: false, error: "Server unreachable." };
+  }
 }
 
 export function exportUserDataJson(student, notes) {

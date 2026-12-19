@@ -311,6 +311,90 @@ class CampusAIBackendTests(unittest.TestCase):
         finally:
             app_module.settings.DB_PATH = prev_path
 
+    def test_11_profile_bio_goal_stats_export_audit_and_delete_account(self):
+        reg = self._register("charlie@campus.edu", "CharliePass123!", "Charlie Rao")
+        self.assertEqual(reg.status_code, 201)
+        tok = reg.json()["accessToken"]
+        hdr = self._auth_header(tok)
+
+        # Update bio & dailyGoalMinutes
+        upd = self.client.patch(
+            "/api/auth/me",
+            headers=hdr,
+            json={"bio": "Future neurosurgeon", "dailyGoalMinutes": 120},
+        )
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["user"]["bio"], "Future neurosurgeon")
+        self.assertEqual(upd.json()["user"]["dailyGoalMinutes"], 120)
+
+        # Sync studyActivityLog roundtrip
+        sync_push = self.client.post(
+            "/api/sync",
+            headers=hdr,
+            json={
+                "action": "push",
+                "email": "charlie@campus.edu",
+                "payload": {
+                    "student": {
+                        "studyActivityLog": {"2026-12-19": {"xp": 75, "actions": 2, "modules": 1, "quizzes": 1}},
+                        "streakDays": 1,
+                    }
+                },
+            },
+        )
+        self.assertEqual(sync_push.status_code, 200)
+
+        # Server-computed stats endpoint
+        stats = self.client.get("/api/stats", headers=hdr)
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json()["activeStudyDays"], 1)
+        self.assertEqual(stats.json()["studyActivityLog"]["2026-12-19"]["xp"], 75)
+
+        # Export endpoint requires auth and returns archive
+        self.assertEqual(self.client.get("/api/account/export").status_code, 401)
+        exp = self.client.get("/api/account/export", headers=hdr)
+        self.assertEqual(exp.status_code, 200)
+        self.assertEqual(exp.json()["user"]["bio"], "Future neurosurgeon")
+
+        # Audit logs contain register & profile_updated & account_exported
+        logs = self.client.get("/api/account/audit-logs", headers=hdr)
+        self.assertEqual(logs.status_code, 200)
+        events = [row["event"] for row in logs.json()["logs"]]
+        self.assertIn("register", events)
+        self.assertIn("profile_updated", events)
+        self.assertIn("account_exported", events)
+
+        # Change password revokes old refresh token
+        cp = self.client.post(
+            "/api/auth/change-password",
+            headers=hdr,
+            json={"currentPassword": "CharliePass123!", "newPassword": "CharlieNewPass456!"},
+        )
+        self.assertEqual(cp.status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/auth/login", json={"email": "charlie@campus.edu", "password": "CharliePass123!"}).status_code,
+            401,
+        )
+        new_login = self.client.post(
+            "/api/auth/login",
+            json={"email": "charlie@campus.edu", "password": "CharlieNewPass456!"},
+        )
+        self.assertEqual(new_login.status_code, 200)
+        new_hdr = self._auth_header(new_login.json()["accessToken"])
+
+        # Delete account rejects wrong password, succeeds on right password & cascades
+        bad_del = self.client.request("DELETE", "/api/account", headers=new_hdr, json={"password": "wrong"})
+        self.assertEqual(bad_del.status_code, 401)
+
+        good_del = self.client.request(
+            "DELETE", "/api/account", headers=new_hdr, json={"password": "CharlieNewPass456!"}
+        )
+        self.assertEqual(good_del.status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/auth/login", json={"email": "charlie@campus.edu", "password": "CharlieNewPass456!"}).status_code,
+            401,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

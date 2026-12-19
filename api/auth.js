@@ -14,7 +14,13 @@ import {
   verifyAccessToken,
   verifyPassword,
 } from "./_lib/security.js";
-import { getUserByEmail, isDemoUsersAllowed, PERSISTENCE_MODE, saveUser } from "./_lib/store.js";
+import {
+  deleteUserByEmail,
+  getUserByEmail,
+  isDemoUsersAllowed,
+  PERSISTENCE_MODE,
+  saveUser,
+} from "./_lib/store.js";
 
 export default async function handler(req, res) {
   applySecurityHeaders(req, res);
@@ -64,12 +70,13 @@ export default async function handler(req, res) {
       });
     }
 
-    // 2. STANDARD LOGIN (strict password verification — NO auto-create/auto-login!)
+    // 2. STANDARD LOGIN (strict password verification + per-account throttle — NO auto-create!)
     if (action === "login") {
       const normalizedEmail = normalizeEmail(email);
       if (!normalizedEmail || !password || typeof password !== "string") {
         return sendError(res, 400, "BAD_REQUEST", "Valid email and password are required.");
       }
+      if (!checkRateLimit(req, res, "login-account", 10, 60_000, normalizedEmail)) return;
       const user = await getUserByEmail(normalizedEmail);
       if (!user || !verifyPassword(password, user.passwordHash)) {
         return sendError(res, 401, "INVALID_CREDENTIALS", "Invalid email or password.");
@@ -165,6 +172,71 @@ export default async function handler(req, res) {
 
     if (action === "logout") {
       return res.status(200).json({ success: true, message: "Signed out." });
+    }
+
+    // 5. UPDATE AUTHENTICATED PROFILE
+    if (action === "update-profile") {
+      const claims = verifyAccessToken(extractBearerToken(req) || token);
+      if (!claims) {
+        return sendError(res, 401, "UNAUTHORIZED", "Valid session token is required.");
+      }
+      const user = await getUserByEmail(claims.email);
+      if (!user) return sendError(res, 404, "NOT_FOUND", "Account not found.");
+
+      const updated = {
+        ...user,
+        name: profile?.name ? String(profile.name).trim().slice(0, 120) : user.name,
+        bio: profile?.bio !== undefined ? String(profile.bio).trim().slice(0, 280) : user.bio || "",
+        avatar: profile?.avatar ? String(profile.avatar).slice(0, 16) : user.avatar,
+        gradYear: profile?.gradYear ? String(profile.gradYear).slice(0, 12) : user.gradYear,
+        degreeId: profile?.degreeId ? String(profile.degreeId).slice(0, 40) : user.degreeId,
+        degree: profile?.degree ? String(profile.degree).slice(0, 140) : user.degree,
+        careerPath: profile?.careerPath ? String(profile.careerPath).slice(0, 80) : user.careerPath,
+        dailyGoalMinutes:
+          Number.isFinite(Number(profile?.dailyGoalMinutes)) &&
+          Number(profile.dailyGoalMinutes) >= 15 &&
+          Number(profile.dailyGoalMinutes) <= 720
+            ? Number(profile.dailyGoalMinutes)
+            : user.dailyGoalMinutes || 90,
+      };
+      await saveUser(updated);
+      return res.status(200).json({
+        success: true,
+        user: sanitizeUser(updated),
+        syncedAt: now,
+      });
+    }
+
+    // 6. CHANGE PASSWORD (AUTHENTICATED)
+    if (action === "change-password") {
+      const claims = verifyAccessToken(extractBearerToken(req) || token);
+      if (!claims) {
+        return sendError(res, 401, "UNAUTHORIZED", "Valid session token is required.");
+      }
+      const { currentPassword, newPassword } = req.body || {};
+      if (!currentPassword || !newPassword || String(newPassword).length < 8) {
+        return sendError(res, 400, "BAD_REQUEST", "Current password and new password (min 8 chars) are required.");
+      }
+      const user = await getUserByEmail(claims.email);
+      if (!user || !verifyPassword(String(currentPassword), user.passwordHash)) {
+        return sendError(res, 401, "INVALID_CREDENTIALS", "Current password is incorrect.");
+      }
+      await saveUser({ ...user, passwordHash: hashPassword(String(newPassword)) });
+      return res.status(200).json({ success: true, message: "Password updated successfully." });
+    }
+
+    // 7. DELETE ACCOUNT (REQUIRES PASSWORD CONFIRMATION)
+    if (action === "delete-account") {
+      const claims = verifyAccessToken(extractBearerToken(req) || token);
+      if (!claims) {
+        return sendError(res, 401, "UNAUTHORIZED", "Valid session token is required.");
+      }
+      const user = await getUserByEmail(claims.email);
+      if (!user || !verifyPassword(String(password || ""), user.passwordHash)) {
+        return sendError(res, 401, "INVALID_CREDENTIALS", "Password confirmation failed.");
+      }
+      await deleteUserByEmail(claims.email);
+      return res.status(200).json({ success: true, message: "Account permanently deleted." });
     }
 
     return sendError(res, 400, "BAD_REQUEST", "Invalid auth action specified.");

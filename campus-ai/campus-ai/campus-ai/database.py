@@ -273,6 +273,32 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
             (3, "progress_study_activity_log", utc_now_iso()),
         )
 
+    # Migration 4: Profile bio/daily goal columns + security audit_logs table
+    if 4 not in applied:
+        if not _column_exists(conn, "users", "bio"):
+            conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+        if not _column_exists(conn, "users", "daily_goal_minutes"):
+            conn.execute("ALTER TABLE users ADD COLUMN daily_goal_minutes INTEGER NOT NULL DEFAULT 90")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id TEXT PRIMARY KEY,
+                user_email TEXT,
+                event TEXT NOT NULL,
+                ip_address TEXT,
+                request_id TEXT,
+                metadata TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_email_time ON audit_logs(user_email, created_at)")
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (4, "profile_bio_goal_and_audit_logs", utc_now_iso()),
+        )
+
 
 def _seed_demo_scholars(conn: sqlite3.Connection) -> None:
     now = utc_now_iso()
@@ -472,3 +498,29 @@ def check_db_health() -> bool:
         return True
     except Exception:
         return False
+
+
+def log_audit_event(
+    conn: sqlite3.Connection,
+    event: str,
+    user_email: str = "",
+    ip_address: str = "",
+    request_id: str = "",
+    metadata: dict | None = None,
+) -> None:
+    """Persist structured security/account audit trail events."""
+    conn.execute(
+        """
+        INSERT INTO audit_logs (id, user_email, event, ip_address, request_id, metadata, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"aud-{uuid.uuid4().hex[:12]}",
+            (user_email or "").strip().lower() or None,
+            event,
+            (ip_address or "")[:80],
+            (request_id or "")[:64],
+            json.dumps(metadata or {}),
+            utc_now_iso(),
+        ),
+    )

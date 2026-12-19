@@ -13,7 +13,13 @@ import MootCourtLab from "./components/labs/MootCourtLab";
 import FinanceLab from "./components/labs/FinanceLab";
 import PsychologyLab from "./components/labs/PsychologyLab";
 import AuthAccountModal from "./components/modals/AuthAccountModal";
-import { pushCloudData, getAuthHeaders } from "./services/cloudSyncService";
+import {
+  pushCloudData,
+  pullCloudData,
+  getAuthHeaders,
+  getAuthToken,
+  getPendingDeletedNoteIds,
+} from "./services/cloudSyncService";
 import TopRightProfileMenu from "./components/navigation/TopRightProfileMenu";
 import FloatingAIAssistant from "./components/assistant/FloatingAIAssistant";
 import ToastContainer from "./components/common/ToastContainer";
@@ -180,6 +186,15 @@ function App() {
     }
   });
 
+  // Smart Notes State (Persisted in localStorage) — declared before sync helpers
+  const [notes, setNotes] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("campus-ai-notes") || "[]");
+    } catch {
+      return [];
+    }
+  });
+
   function saveStudent(updated) {
     setStudent(updated);
     localStorage.setItem("campus-ai-student", JSON.stringify(updated));
@@ -206,7 +221,7 @@ function App() {
     setSyncStatus("synced");
   }
 
-  function triggerBackgroundSync(studentToSync = student, notesToSync = notes, deletedNoteIds = []) {
+  const triggerBackgroundSync = useCallback((studentToSync = student, notesToSync = notes, deletedNoteIds = []) => {
     setSyncStatus("syncing");
     pushCloudData(studentToSync.email, studentToSync, notesToSync, deletedNoteIds)
       .then((res) => {
@@ -218,7 +233,57 @@ function App() {
       .catch(() => {
         setSyncStatus("offline");
       });
-  }
+  }, [student, notes]);
+
+  // Restore latest cloud state once on mount when authenticated + auto-flush queued deletes on reconnect
+  const didRestoreCloudRef = useRef(false);
+  useEffect(() => {
+    if (didRestoreCloudRef.current) return;
+    didRestoreCloudRef.current = true;
+    if (!getAuthToken() || !student.email) return;
+
+    pullCloudData(student.email).then((res) => {
+      if (res && res.status === "synced" && res.data?.student) {
+        const remote = res.data.student;
+        const mergedLog = {
+          ...(remote.studyActivityLog || {}),
+          ...(student.studyActivityLog || {}),
+        };
+        const mergedStudent = {
+          ...student,
+          ...remote,
+          studyActivityLog: mergedLog,
+          streakDays: calculateRealStreak(mergedLog),
+        };
+        setStudent(mergedStudent);
+        try {
+          localStorage.setItem("campus-ai-student", JSON.stringify(mergedStudent));
+        } catch {
+          // ignore
+        }
+        if (Array.isArray(res.data.notes) && getPendingDeletedNoteIds().length === 0 && res.data.notes.length >= notes.length) {
+          setNotes(res.data.notes);
+          try {
+            localStorage.setItem("campus-ai-notes", JSON.stringify(res.data.notes));
+          } catch {
+            // ignore
+          }
+        }
+        if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+        setSyncStatus("synced");
+      }
+    });
+  }, [student, notes]);
+
+  useEffect(() => {
+    function handleOnline() {
+      if (getAuthToken() && student.email) {
+        triggerBackgroundSync(student, notes);
+      }
+    }
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [student, notes, triggerBackgroundSync]);
 
   // Active Degree Program Object (100% matched to selected degree)
   const currentDegreeProgram = useMemo(() => {
@@ -491,15 +556,6 @@ function App() {
       showToast("xp", "Correct (+50 XP)!", "Today's streak & XP updated live!");
     }
   }
-
-  // Smart Notes State (Persisted in localStorage)
-  const [notes, setNotes] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("campus-ai-notes") || "[]");
-    } catch {
-      return [];
-    }
-  });
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState("All Subjects");
