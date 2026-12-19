@@ -1,8 +1,10 @@
 // Client-side Cloud Sync & Auth Service
-// Connects to /api/auth and /api/sync with graceful offline localStorage fallback
+// Connects to /api/auth, /api/sync, and /api/health with real Bearer JWT auth,
+// refresh token rotation, tombstone delete sync, and graceful offline localStorage fallback.
 
 const AUTH_API_URL = "/api/auth";
 const SYNC_API_URL = "/api/sync";
+const HEALTH_API_URL = "/api/health";
 
 export const DEMO_SCHOLAR_KEYS = [
   {
@@ -47,6 +49,117 @@ export const DEMO_SCHOLAR_KEYS = [
   },
 ];
 
+function extractErrorMessage(data, fallback) {
+  if (!data) return fallback;
+  if (typeof data.error === "string") return data.error;
+  if (data.error && typeof data.error.message === "string") return data.error.message;
+  if (typeof data.detail === "string") return data.detail;
+  return fallback;
+}
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem("campus-ai-token") || "";
+  } catch {
+    return "";
+  }
+}
+
+export function getRefreshToken() {
+  try {
+    return localStorage.getItem("campus-ai-refresh-token") || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveSessionTokens(data) {
+  try {
+    const access = data?.accessToken || data?.token;
+    if (access) {
+      localStorage.setItem("campus-ai-token", access);
+    }
+    if (data?.refreshToken) {
+      localStorage.setItem("campus-ai-refresh-token", data.refreshToken);
+    }
+    if (data?.syncedAt) {
+      localStorage.setItem("campus-ai-last-sync", data.syncedAt);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearSessionTokens() {
+  try {
+    localStorage.removeItem("campus-ai-token");
+    localStorage.removeItem("campus-ai-refresh-token");
+  } catch {
+    // ignore
+  }
+}
+
+export function getAuthHeaders(extra = {}) {
+  const token = getAuthToken();
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...extra,
+  };
+}
+
+export async function refreshSessionToken() {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+  try {
+    const res = await fetch(AUTH_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "refresh", refreshToken }),
+    });
+    if (!res.ok) {
+      clearSessionTokens();
+      return false;
+    }
+    const data = await res.json();
+    saveSessionTokens(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function authorizedFetch(url, options = {}) {
+  const doFetch = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        ...getAuthHeaders(),
+        ...(options.headers || {}),
+      },
+    });
+
+  let res = await doFetch();
+  if (res.status === 401 && getRefreshToken()) {
+    const refreshed = await refreshSessionToken();
+    if (refreshed) {
+      res = await doFetch();
+    }
+  }
+  return res;
+}
+
+export async function checkBackendHealth() {
+  try {
+    const res = await fetch(HEALTH_API_URL);
+    if (!res.ok) return { online: false };
+    const data = await res.json();
+    return { online: true, ...data };
+  } catch {
+    return { online: false };
+  }
+}
+
 export async function loginWithCredentials(email, password, profileFallback) {
   try {
     const res = await fetch(AUTH_API_URL, {
@@ -60,43 +173,36 @@ export async function loginWithCredentials(email, password, profileFallback) {
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.token) {
-        localStorage.setItem("campus-ai-token", data.token);
-        localStorage.setItem("campus-ai-last-sync", data.syncedAt || new Date().toISOString());
-      }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.user) {
+      saveSessionTokens(data);
       return data;
     }
+
+    // Do NOT silently fake-login when the server explicitly rejects credentials!
+    return {
+      success: false,
+      error: extractErrorMessage(data, "Invalid email or password."),
+      status: res.status,
+    };
   } catch (err) {
-    console.warn("Auth endpoint offline or unreachable; using local auth fallback:", err);
+    console.warn("Auth endpoint unreachable; using offline fallback:", err);
+    return {
+      success: false,
+      error: "Unable to reach authentication server. Please verify backend connectivity.",
+      isOffline: true,
+    };
   }
-
-  // Graceful offline fallback
-  const fallbackUser = {
-    id: `local-${Date.now()}`,
-    name: email.split("@")[0].replace(/[._-]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-    email,
-    degreeId: profileFallback?.degreeId || "mbbs",
-    degree: profileFallback?.degree || "MBBS (Medicine & Surgery)",
-    careerPath: profileFallback?.careerPath || "clinical-cardiothoracic",
-    gradYear: profileFallback?.gradYear || "2027",
-    avatar: profileFallback?.avatar || "🎓",
-    streakDays: 1,
-    quizScore: 100,
-    completedModules: [],
-  };
-
-  return {
-    success: true,
-    user: fallbackUser,
-    notes: [],
-    syncedAt: new Date().toISOString(),
-    isOffline: true,
-  };
 }
 
 export async function registerNewStudent(fullName, email, password, degreeInfo) {
+  if (!password || password.length < 8) {
+    return {
+      success: false,
+      error: "Password must be at least 8 characters long.",
+    };
+  }
+
   try {
     const res = await fetch(AUTH_API_URL, {
       method: "POST",
@@ -116,47 +222,25 @@ export async function registerNewStudent(fullName, email, password, degreeInfo) 
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.token) {
-        localStorage.setItem("campus-ai-token", data.token);
-        localStorage.setItem("campus-ai-last-sync", data.syncedAt || new Date().toISOString());
-      }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.user) {
+      saveSessionTokens(data);
       return data;
     }
+
+    return {
+      success: false,
+      error: extractErrorMessage(data, "Registration failed. Please check your details."),
+      status: res.status,
+    };
   } catch (err) {
-    console.warn("Register endpoint unreachable; using local register fallback:", err);
+    console.warn("Register endpoint unreachable:", err);
+    return {
+      success: false,
+      error: "Unable to reach authentication server. Please try again when online.",
+      isOffline: true,
+    };
   }
-
-  const fallbackUser = {
-    id: `reg-${Date.now()}`,
-    name: fullName,
-    email,
-    degreeId: degreeInfo.degreeId,
-    degree: degreeInfo.degree,
-    careerPath: degreeInfo.careerPath,
-    gradYear: degreeInfo.gradYear,
-    avatar: degreeInfo.avatar || "🎓",
-    streakDays: 1,
-    quizScore: 150,
-    completedModules: [],
-  };
-
-  return {
-    success: true,
-    user: fallbackUser,
-    notes: [
-      {
-        id: `note-${Date.now()}`,
-        title: `Welcome to ${degreeInfo.degree || "Campus AI"}`,
-        subject: "Orientation",
-        content: `Welcome **${fullName}**!\n\nYour account is set up for **${degreeInfo.degree}**.\nExplore your subjects, interactive 3D/Code labs, and AI tutor.`,
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    syncedAt: new Date().toISOString(),
-    isOffline: true,
-  };
 }
 
 export async function loginDemoScholar(scholarKey) {
@@ -170,19 +254,21 @@ export async function loginDemoScholar(scholarKey) {
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.token) {
-        localStorage.setItem("campus-ai-token", data.token);
-        localStorage.setItem("campus-ai-last-sync", data.syncedAt || new Date().toISOString());
-      }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.user) {
+      saveSessionTokens(data);
       return data;
     }
+
+    return {
+      success: false,
+      error: extractErrorMessage(data, "Demo login failed."),
+    };
   } catch (err) {
     console.warn("Demo login endpoint offline; using built-in presets:", err);
   }
 
-  // Built-in presets fallback
+  // Offline-only demo preset fallback when server is unreachable
   const preset = DEMO_SCHOLAR_KEYS.find((s) => s.key === scholarKey) || DEMO_SCHOLAR_KEYS[0];
   return {
     success: true,
@@ -199,36 +285,61 @@ export async function loginDemoScholar(scholarKey) {
       quizScore: preset.degreeId === "btech-cs" ? 450 : 520,
       completedModules: preset.degreeId === "btech-cs" ? ["py-1", "dsa-1"] : ["ana-1", "ana-2"],
     },
-    notes: [
-      {
-        id: `note-demo-${Date.now()}`,
-        title: `High-Yield Review: ${preset.degree}`,
-        subject: preset.degreeId === "mbbs" ? "Gross Anatomy" : "CS & Algorithms",
-        content:
-          preset.degreeId === "mbbs"
-            ? "# Clavicle & Neurovascular Triad\n\n- Subclavian vessels lie directly deep to middle 1/3.\n- Brachial plexus trunks pass inferolateral."
-            : "# Transformer Key-Value Attention\n\n- Attention(Q,K,V) scaled dot-product.\n- $O(N)$ inference complexity with KV caching.",
-        updatedAt: new Date().toISOString(),
-      },
-    ],
+    notes: [],
     syncedAt: new Date().toISOString(),
     isOffline: true,
   };
 }
 
-export async function pushCloudData(email, student, notes) {
+export async function signOutSession() {
+  const refreshToken = getRefreshToken();
+  try {
+    await fetch(AUTH_API_URL, {
+      method: "POST",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ action: "logout", refreshToken }),
+    });
+  } catch {
+    // ignore network failure during logout
+  }
+  clearSessionTokens();
+}
+
+export async function pullCloudData(email) {
+  if (!email || !getAuthToken()) return { success: false, reason: "Not authenticated" };
+  try {
+    const res = await authorizedFetch(SYNC_API_URL, {
+      method: "POST",
+      body: JSON.stringify({ action: "pull", email }),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+    return { success: false, status: res.status };
+  } catch {
+    return { success: false, reason: "Offline" };
+  }
+}
+
+export async function pushCloudData(email, student, notes, deletedNoteIds = []) {
   if (!email) return { success: false, reason: "No email" };
 
+  if (!getAuthToken()) {
+    const now = new Date().toISOString();
+    localStorage.setItem("campus-ai-last-sync", now);
+    return { success: true, syncedAt: now, cloud: false, reason: "local-only-no-session" };
+  }
+
   try {
-    const res = await fetch(SYNC_API_URL, {
+    const res = await authorizedFetch(SYNC_API_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "push",
         email,
         payload: {
           student,
           notes,
+          deletedNoteIds,
         },
       }),
     });
@@ -236,13 +347,25 @@ export async function pushCloudData(email, student, notes) {
     if (res.ok) {
       const data = await res.json();
       localStorage.setItem("campus-ai-last-sync", data.syncedAt || new Date().toISOString());
-      return { success: true, syncedAt: data.syncedAt, cloud: true };
+      return {
+        success: true,
+        syncedAt: data.syncedAt,
+        cloud: true,
+        persistence: data.persistence,
+      };
     }
+
+    const errData = await res.json().catch(() => ({}));
+    return {
+      success: false,
+      cloud: false,
+      status: res.status,
+      error: extractErrorMessage(errData, "Cloud sync rejected."),
+    };
   } catch (err) {
     console.warn("Cloud push sync failed; saved locally to device:", err);
   }
 
-  // Local device sync confirmation
   const now = new Date().toISOString();
   localStorage.setItem("campus-ai-last-sync", now);
   return { success: true, syncedAt: now, cloud: false };
@@ -275,7 +398,7 @@ export function exportUserDataJson(student, notes) {
 }
 
 export function exportNotesMarkdown(student, notes) {
-  let md = `# 🎓 Campus AI — Study Notes Archive\n`;
+  let md = `# Campus AI — Study Notes Archive\n`;
   md += `**Student**: ${student.name} (${student.email})\n`;
   md += `**Degree**: ${student.degree} | **XP**: ${student.quizScore} | **Streak**: ${student.streakDays} Days\n`;
   md += `**Exported**: ${new Date().toLocaleString()}\n\n---\n\n`;

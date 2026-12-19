@@ -129,6 +129,10 @@ celerybeat.pid
 
 # Environments
 .env
+.jwt_secret
+*.db
+*.db-wal
+*.db-shm
 .venv
 env/
 venv/

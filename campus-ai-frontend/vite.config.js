@@ -1,6 +1,8 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+const BACKEND_TARGET = 'http://127.0.0.1:8000'
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
@@ -10,29 +12,37 @@ export default defineConfig({
     port: 5173,
     allowedHosts: true, // Allow all hosts (including Cloudflare Tunnel)
     proxy: {
-      '/api/chat': {
-        target: 'http://127.0.0.1:8000',
+      '/api': {
+        target: BACKEND_TARGET,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/chat/, '/chat'),
       },
       '/chat': {
-        target: 'http://127.0.0.1:8000',
+        target: BACKEND_TARGET,
         changeOrigin: true,
       },
-      '/api/quiz': {
-        target: 'http://127.0.0.1:8000',
+      '/quiz': {
+        target: BACKEND_TARGET,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/quiz/, '/quiz'),
       },
-      '/api/code': {
-        target: 'http://127.0.0.1:8000',
+      '/code': {
+        target: BACKEND_TARGET,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/code/, '/code'),
       },
-      '/api/studyplan': {
-        target: 'http://127.0.0.1:8000',
+      '/studyplan': {
+        target: BACKEND_TARGET,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/studyplan/, '/studyplan'),
+      },
+      '/auth': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+      },
+      '/sync': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+      },
+      '/health': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
       },
     },
   },

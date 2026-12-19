@@ -1,142 +1,101 @@
-// Vercel Serverless Function — Campus AI Real-Time Gemini Assistant
+// Hardened Vercel Serverless Function — Campus AI Chat Assistant
 // Route: /api/chat
 
 /* global process */
+import { applySecurityHeaders, checkRateLimit, sendError } from "./_lib/security.js";
 
-const DEFAULT_API_KEY =
-  (typeof process !== "undefined" && process.env && process.env.GEMINI_API_KEY) ||
-  "";
+const API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const PRIMARY_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash-lite").trim();
+const FALLBACK_MODEL = (process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash").trim();
+
+async function callGemini(prompt, maxOutputTokens = 1024) {
+  const models = [PRIMARY_MODEL];
+  if (FALLBACK_MODEL && FALLBACK_MODEL !== PRIMARY_MODEL) models.push(FALLBACK_MODEL);
+
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.7, maxOutputTokens },
+          }),
+        }
+      );
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return { text, model };
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
 export default async function handler(req, res) {
-  // CORS Headers
-  res.setHeader("Access-Control-Allow-Credentials", "true");
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader(
-    "Access-Control-Allow-Methods",
-    "GET,OPTIONS,PATCH,DELETE,POST,PUT"
-  );
-  res.setHeader(
-    "Access-Control-Allow-Headers",
-    "X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version"
-  );
-
-  // Handle CORS Preflight
-  if (req.method === "OPTIONS") {
-    res.status(200).end();
-    return;
-  }
-
+  applySecurityHeaders(req, res);
+  if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") {
-    return res.status(200).json({
-      status: "online",
-      message: "Campus AI Serverless API is operational.",
-      timestamp: new Date().toISOString(),
-    });
+    return res.status(200).json({ status: "online", aiConfigured: Boolean(API_KEY) });
   }
+  if (!checkRateLimit(req, res, "ai-chat", 30, 60_000)) return;
 
   try {
     const { question, degree, degreeId, career, discipline } = req.body || {};
-
     if (!question || typeof question !== "string" || !question.trim()) {
-      return res.status(400).json({ error: "Please provide a valid question." });
+      return sendError(res, 400, "BAD_REQUEST", "Please provide a valid question.");
+    }
+    if (question.length > 4000) {
+      return sendError(res, 400, "PAYLOAD_TOO_LARGE", "Question exceeds maximum length of 4000 characters.");
     }
 
-    const trimmedQuestion = question.trim();
-    const activeDegree = degree || "Higher Education Degree";
-    const activeCareer = career || "Academic Study";
-    const activeDiscipline = discipline || "";
+    const activeDegree = String(degree || "Higher Education Degree").slice(0, 140);
+    const activeCareer = String(career || "Academic Study").slice(0, 120);
+    const activeDiscipline = String(discipline || "").slice(0, 120);
 
-    // Build intelligent academic system persona based on degree
     let roleInstructions = "You are Campus AI, an expert university academic professor and private study tutor.";
-
-    if (degreeId === "btech-cs" || (activeDegree && activeDegree.toLowerCase().includes("btech"))) {
-      roleInstructions += ` The student is enrolled in B.Tech / Computer Science & AI. Specialize in algorithms, data structures, system architecture, programming, and AI/ML. Provide clean formatted code snippets with syntax highlighting, time & space complexities (Big-O), and real-world system design considerations.`;
-    } else if (degreeId === "mbbs" || (activeDegree && activeDegree.toLowerCase().includes("mbbs"))) {
-      roleInstructions += ` The student is enrolled in MBBS (Medicine & Surgery). Specialize in clinical pathology, anatomical landmarks, pharmacology mechanisms, and emergency diagnostic algorithms.`;
-    } else if (degreeId === "llb" || (activeDegree && activeDegree.toLowerCase().includes("law"))) {
-      roleInstructions += ` The student is enrolled in LLB (Law & Jurisprudence). Specialize in legal doctrines, statutory interpretation, constitutional articles, and the IRAC method (Issue, Rule, Application, Conclusion).`;
-    } else if (degreeId === "mba" || (activeDegree && activeDegree.toLowerCase().includes("mba"))) {
-      roleInstructions += ` The student is enrolled in MBA/BBA (Business & Finance). Specialize in financial valuation (DCF, WACC), corporate strategy, unit economics, and executive frameworks.`;
-    } else if (degreeId === "psychology" || (activeDegree && activeDegree.toLowerCase().includes("psychology"))) {
-      roleInstructions += ` The student is enrolled in Psychology & Behavioral Science. Specialize in cognitive neuroscience, DSM-5 clinical criteria, and evidence-based therapeutic models.`;
+    if (degreeId === "btech-cs" || activeDegree.toLowerCase().includes("btech")) {
+      roleInstructions += " Specialize in algorithms, DSA, system architecture, and AI/ML with clean code and Big-O analysis.";
+    } else if (degreeId === "mbbs" || activeDegree.toLowerCase().includes("mbbs")) {
+      roleInstructions += " Specialize in clinical pathology, anatomical landmarks, pharmacology, and diagnostic algorithms.";
+    } else if (degreeId === "llb" || activeDegree.toLowerCase().includes("law")) {
+      roleInstructions += " Specialize in legal doctrines, statutory interpretation, landmark cases, and the IRAC method.";
+    } else if (degreeId === "mba" || activeDegree.toLowerCase().includes("mba")) {
+      roleInstructions += " Specialize in financial valuation (DCF, WACC), corporate strategy, and executive frameworks.";
+    } else if (degreeId === "psychology" || activeDegree.toLowerCase().includes("psychology")) {
+      roleInstructions += " Specialize in cognitive neuroscience, DSM-5 criteria, and evidence-based therapies.";
     }
 
-    const fullPrompt = `${roleInstructions}\n\nStudent Program: ${activeDegree} (${activeCareer} - ${activeDiscipline})\nStudent Question: "${trimmedQuestion}"\n\nPlease provide a clear, comprehensive, highly-structured academic breakdown. Use Markdown headings, bullet points, and code/formulas where appropriate to make it easy to study.`;
+    const prompt = `${roleInstructions}\n\nStudent Program: ${activeDegree} (${activeCareer} - ${activeDiscipline})\nStudent Question: "${question.trim()}"\n\nProvide a structured, high-yield academic response with Markdown headings and bullet points.`;
 
-    if (!DEFAULT_API_KEY) {
-      return res.status(200).json({
-        answer: generateDisciplineFallback(trimmedQuestion, activeCareer, activeDiscipline),
-        source: "fallback",
-      });
-    }
-
-    // Call Google Gemini REST API using gemini-3.5-flash-lite
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${DEFAULT_API_KEY}`;
-
-    const geminiResponse = await fetch(geminiUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: fullPrompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 1024,
-        },
-      }),
-    });
-
-    if (!geminiResponse.ok) {
-      const errorText = await geminiResponse.text();
-      console.error("Gemini API error:", errorText);
-
-      // Attempt fallback with gemini-3.8-flash if available
-      const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${DEFAULT_API_KEY}`;
-      const fallbackResp = await fetch(fallbackUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: fullPrompt }] }],
-        }),
-      });
-
-      if (fallbackResp.ok) {
-        const fallbackData = await fallbackResp.json();
-        const text =
-          fallbackData.candidates?.[0]?.content?.parts?.[0]?.text ||
-          "Here is what I found for you.";
-        return res.status(200).json({ answer: text, model: "gemini-3.8-flash" });
+    if (API_KEY) {
+      const result = await callGemini(prompt, 1024);
+      if (result) {
+        return res.status(200).json({
+          answer: result.text,
+          model: result.model,
+          source: "live",
+          program: activeDegree,
+        });
       }
-
-      return res.status(500).json({
-        error: "AI service temporarily unavailable. Please try again in a moment.",
-      });
     }
-
-    const data = await geminiResponse.json();
-    const answer =
-      data.candidates?.[0]?.content?.parts?.[0]?.text ||
-      "Here is the study breakdown for your inquiry.";
 
     return res.status(200).json({
-      answer: answer,
-      model: "gemini-3.5-flash-lite",
+      answer: `### Campus AI Study Brief (${activeCareer})\n\n**Question:** "${question.trim()}"\n\n1. **First Principles:** Deconstruct foundational definitions, mechanisms, and constraints.\n2. **Practical Application:** Link theory to exam cases, code, or clinical scenarios.\n3. **Next Step:** Practice with a quiz or save key takeaways to My Notes.`,
+      model: "offline-fallback",
+      source: "fallback",
       program: activeDegree,
     });
   } catch (error) {
-    console.error("Backend error:", error);
-    return res.status(500).json({
-      error: `Server Error: ${error.message || "Unknown error occurred"}`,
-    });
+    console.error("Chat API error:", error);
+    return sendError(res, 500, "INTERNAL_ERROR", "AI assistant request failed.");
   }
-}
-
-function generateDisciplineFallback(q, careerName, discipline) {
-  return `### 💡 Campus AI Academic Tutor (${careerName || "Academic Study"})\n\nRegarding: **"${q}"** (${discipline || "General Curriculum"})\n\n1. **Core First Principles**: Analyze foundational definitions, system constraints, and underlying mechanisms.\n2. **Academic & Professional Practice**: Apply structured methodologies and precision terminology.\n3. **Recommended Next Step**: Solidify your recall with an interactive quiz or study module in Study Hub!`;
 }

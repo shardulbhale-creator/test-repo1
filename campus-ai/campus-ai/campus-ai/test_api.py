@@ -1,0 +1,316 @@
+"""Automated verification suite for Campus AI hardened FastAPI backend."""
+
+import os
+import sqlite3
+import tempfile
+import unittest
+
+# Configure isolated temporary database & secret BEFORE importing app modules
+_TMP_DIR = tempfile.TemporaryDirectory()
+os.environ["DATABASE_PATH"] = os.path.join(_TMP_DIR.name, "test_campus_ai.db")
+os.environ["JWT_SECRET"] = "test-secret-key-with-at-least-48-characters-1234567890"
+os.environ["ALLOW_DEMO_USERS"] = "true"
+os.environ["GEMINI_API_KEY"] = ""  # force deterministic offline fallback during unit tests
+os.environ["RATE_LIMIT_AUTH_MAX"] = "100"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import api as app_module  # noqa: E402
+from database import get_db, init_db  # noqa: E402
+from rate_limit import rate_limiter  # noqa: E402
+from security import is_password_hashed  # noqa: E402
+
+
+class CampusAIBackendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client_ctx = TestClient(app_module.app)
+        cls.client = cls.client_ctx.__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client_ctx.__exit__(None, None, None)
+        _TMP_DIR.cleanup()
+
+    def setUp(self):
+        rate_limiter.reset()
+
+    def _auth_header(self, token: str):
+        return {"Authorization": f"Bearer {token}"}
+
+    def _register(self, email: str, password: str = "StrongPass123!", name: str = "Test Student"):
+        return self.client.post(
+            "/api/auth/register",
+            json={
+                "name": name,
+                "email": email,
+                "password": password,
+                "degreeId": "mbbs",
+                "degree": "MBBS (Medicine & Surgery)",
+                "careerPath": "clinical-cardiothoracic",
+                "gradYear": "2028",
+            },
+        )
+
+    def test_01_health_and_security_headers(self):
+        resp = self.client.get("/api/health")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["database"], "connected")
+        self.assertEqual(resp.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(resp.headers.get("x-frame-options"), "DENY")
+        self.assertTrue(resp.headers.get("x-request-id"))
+
+    def test_02_register_hash_duplicate_and_weak_password(self):
+        weak = self._register("weak@campus.edu", "1234")
+        self.assertEqual(weak.status_code, 422)
+
+        ok = self._register("alice@campus.edu", "StrongPass123!", "Alice Verma")
+        self.assertEqual(ok.status_code, 201)
+        data = ok.json()
+        self.assertIn("accessToken", data)
+        self.assertIn("refreshToken", data)
+        self.assertNotIn("passwordHash", data["user"])
+        self.assertNotIn("password_hash", data["user"])
+
+        # Verify password is stored as scrypt hash, never plaintext
+        with get_db() as conn:
+            row = conn.execute("SELECT password_hash FROM users WHERE email = ?", ("alice@campus.edu",)).fetchone()
+            self.assertTrue(is_password_hashed(row["password_hash"]))
+            self.assertNotEqual(row["password_hash"], "StrongPass123!")
+
+        dup = self._register("alice@campus.edu", "AnotherPass123!")
+        self.assertEqual(dup.status_code, 409)
+
+    def test_03_login_rejects_bad_credentials_no_auto_create(self):
+        bad_pw = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "wrong"})
+        self.assertEqual(bad_pw.status_code, 401)
+
+        missing = self.client.post("/api/auth/login", json={"email": "ghost@campus.edu", "password": "password"})
+        self.assertEqual(missing.status_code, 401)
+
+        # Ensure ghost user was NOT auto-created
+        with get_db() as conn:
+            row = conn.execute("SELECT id FROM users WHERE email = ?", ("ghost@campus.edu",)).fetchone()
+            self.assertIsNone(row)
+
+        good = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "StrongPass123!"})
+        self.assertEqual(good.status_code, 200)
+        self.assertTrue(good.json()["success"])
+
+    def test_04_forged_token_rejected_and_refresh_rotation_works(self):
+        forged = self.client.get("/api/auth/me", headers=self._auth_header("eyJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImFsaWNlQGNhbXB1cy5lZHUifQ.fake"))
+        self.assertEqual(forged.status_code, 401)
+
+        login = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "StrongPass123!"}).json()
+        r1 = login["refreshToken"]
+
+        rotated = self.client.post("/api/auth/refresh", json={"refreshToken": r1})
+        self.assertEqual(rotated.status_code, 200)
+        r2 = rotated.json()["refreshToken"]
+        self.assertNotEqual(r1, r2)
+
+        # Old refresh token must be rejected after rotation
+        reuse = self.client.post("/api/auth/refresh", json={"refreshToken": r1})
+        self.assertEqual(reuse.status_code, 401)
+
+        # Logout revokes current refresh token
+        self.client.post("/api/auth/logout", json={"refreshToken": r2})
+        after_logout = self.client.post("/api/auth/refresh", json={"refreshToken": r2})
+        self.assertEqual(after_logout.status_code, 401)
+
+    def test_05_sync_auth_cross_user_isolation_and_tombstone_delete(self):
+        # Unauthenticated sync must fail
+        unauth = self.client.post("/api/sync", json={"action": "pull", "email": "alice@campus.edu"})
+        self.assertEqual(unauth.status_code, 401)
+
+        alice = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "StrongPass123!"}).json()
+        bob = self._register("bob@campus.edu", "BobStrongPass99!", "Bob Patel").json()
+
+        # Bob cannot pull Alice's data
+        cross_pull = self.client.post(
+            "/api/sync",
+            headers=self._auth_header(bob["accessToken"]),
+            json={"action": "pull", "email": "alice@campus.edu"},
+        )
+        self.assertEqual(cross_pull.status_code, 403)
+
+        # Alice pushes a note, then deletes it via deletedNoteIds tombstone
+        push1 = self.client.post(
+            "/api/sync",
+            headers=self._auth_header(alice["accessToken"]),
+            json={
+                "action": "push",
+                "email": "alice@campus.edu",
+                "payload": {
+                    "student": {"degreeId": "mbbs", "completedModules": ["ana-1", "ana-2"]},
+                    "notes": [{"id": "n-temp-1", "title": "Temp Note", "subject": "Anatomy", "content": "Hello", "pinned": False}],
+                },
+            },
+        )
+        self.assertEqual(push1.status_code, 200)
+
+        push_del = self.client.post(
+            "/api/sync",
+            headers=self._auth_header(alice["accessToken"]),
+            json={
+                "action": "push",
+                "email": "alice@campus.edu",
+                "payload": {"deletedNoteIds": ["n-temp-1"]},
+            },
+        )
+        self.assertEqual(push_del.status_code, 200)
+
+        pulled = self.client.post(
+            "/api/sync",
+            headers=self._auth_header(alice["accessToken"]),
+            json={"action": "pull", "email": "alice@campus.edu"},
+        ).json()
+        note_ids = [n["id"] for n in pulled["data"]["notes"]]
+        self.assertNotIn("n-temp-1", note_ids)
+        self.assertEqual(pulled["data"]["student"]["completedModules"], ["ana-1", "ana-2"])
+
+    def test_06_notes_crud_and_ownership(self):
+        alice = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "StrongPass123!"}).json()
+        bob = self.client.post("/api/auth/login", json={"email": "bob@campus.edu", "password": "BobStrongPass99!"}).json()
+
+        created = self.client.post(
+            "/api/notes",
+            headers=self._auth_header(alice["accessToken"]),
+            json={"title": "Brachial Plexus", "subject": "Anatomy", "content": "C5-T1 roots", "pinned": True},
+        )
+        self.assertEqual(created.status_code, 201)
+        nid = created.json()["note"]["id"]
+
+        # Bob cannot edit or delete Alice's note
+        self.assertEqual(
+            self.client.patch(f"/api/notes/{nid}", headers=self._auth_header(bob["accessToken"]), json={"title": "Hacked"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/notes/{nid}", headers=self._auth_header(bob["accessToken"])).status_code,
+            403,
+        )
+
+        # Alice updates and deletes cleanly
+        patched = self.client.patch(
+            f"/api/notes/{nid}",
+            headers=self._auth_header(alice["accessToken"]),
+            json={"title": "Brachial Plexus v2"},
+        )
+        self.assertEqual(patched.status_code, 200)
+        self.assertEqual(patched.json()["note"]["title"], "Brachial Plexus v2")
+
+        deleted = self.client.delete(f"/api/notes/{nid}", headers=self._auth_header(alice["accessToken"]))
+        self.assertEqual(deleted.status_code, 200)
+
+    def test_07_module_progress_and_quiz_xp_idempotency(self):
+        bob = self.client.post("/api/auth/login", json={"email": "bob@campus.edu", "password": "BobStrongPass99!"}).json()
+        hdr = self._auth_header(bob["accessToken"])
+
+        m1 = self.client.put("/api/progress/modules/phy-1", headers=hdr, json={"completed": True}).json()
+        self.assertEqual(m1["xpDelta"], 25)
+        m1_dup = self.client.put("/api/progress/modules/phy-1", headers=hdr, json={"completed": True}).json()
+        self.assertEqual(m1_dup["xpDelta"], 0)
+
+        q1 = self.client.post(
+            "/api/quiz-attempts",
+            headers=hdr,
+            json={
+                "subjectId": "anatomy",
+                "questionKey": "ana-q1",
+                "question": "Which nerve runs in the spiral groove?",
+                "selectedIndex": 1,
+                "correctIndex": 1,
+            },
+        ).json()
+        self.assertTrue(q1["recorded"])
+        self.assertEqual(q1["xpAwarded"], 50)
+
+        q1_dup = self.client.post(
+            "/api/quiz-attempts",
+            headers=hdr,
+            json={
+                "subjectId": "anatomy",
+                "questionKey": "ana-q1",
+                "question": "Which nerve runs in the spiral groove?",
+                "selectedIndex": 1,
+                "correctIndex": 1,
+            },
+        ).json()
+        self.assertTrue(q1_dup["duplicate"])
+        self.assertEqual(q1_dup["xpAwarded"], 0)
+
+    def test_08_ai_chat_persists_history_and_public_users_removed(self):
+        alice = self.client.post("/api/auth/login", json={"email": "alice@campus.edu", "password": "StrongPass123!"}).json()
+        hdr = self._auth_header(alice["accessToken"])
+
+        # Public /users endpoint must NOT exist anymore
+        self.assertEqual(self.client.get("/users").status_code, 404)
+
+        chat = self.client.post(
+            "/api/chat",
+            headers=hdr,
+            json={"question": "Explain the brachial plexus", "degreeId": "mbbs", "degree": "MBBS"},
+        )
+        self.assertEqual(chat.status_code, 200)
+        conv_id = chat.json().get("conversationId")
+        self.assertTrue(conv_id)
+
+        msgs = self.client.get(f"/api/conversations/{conv_id}/messages", headers=hdr)
+        self.assertEqual(msgs.status_code, 200)
+        self.assertEqual(len(msgs.json()["messages"]), 2)
+
+    def test_09_rate_limiting_enforced(self):
+        old_max = app_module.settings.RATE_LIMIT_AI_MAX
+        app_module.settings.RATE_LIMIT_AI_MAX = 2
+        try:
+            self.assertEqual(self.client.post("/api/chat", json={"question": "Q1"}).status_code, 200)
+            self.assertEqual(self.client.post("/api/chat", json={"question": "Q2"}).status_code, 200)
+            blocked = self.client.post("/api/chat", json={"question": "Q3"})
+            self.assertEqual(blocked.status_code, 429)
+            self.assertTrue(blocked.headers.get("retry-after"))
+        finally:
+            app_module.settings.RATE_LIMIT_AI_MAX = old_max
+
+    def test_10_legacy_plaintext_db_migration(self):
+        legacy_path = os.path.join(_TMP_DIR.name, "legacy.db")
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            """CREATE TABLE users (
+                id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+                name TEXT NOT NULL, degree_id TEXT NOT NULL, degree TEXT NOT NULL,
+                career_path TEXT NOT NULL, grad_year TEXT NOT NULL, avatar TEXT NOT NULL,
+                streak_days INTEGER DEFAULT 1, quiz_score INTEGER DEFAULT 100, created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO users VALUES ('u1','old@campus.edu','plain123','Old User','mbbs','MBBS','doc','2026','🩺',3,200,'2025-01-01')"
+        )
+        conn.execute(
+            "CREATE TABLE notes (id TEXT PRIMARY KEY, user_email TEXT NOT NULL, title TEXT NOT NULL, subject TEXT NOT NULL, content TEXT NOT NULL, pinned INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE progress (user_email TEXT PRIMARY KEY, completed_modules TEXT NOT NULL, quiz_answers TEXT NOT NULL, last_synced_at TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO progress VALUES ('old@campus.edu', '[\"ana-1\"]', '{}', '2025-01-01')")
+        conn.commit()
+        conn.close()
+
+        prev_path = app_module.settings.DB_PATH
+        app_module.settings.DB_PATH = legacy_path
+        try:
+            init_db()
+            with get_db() as migrated:
+                u = migrated.execute("SELECT password_hash, role FROM users WHERE email='old@campus.edu'").fetchone()
+                self.assertTrue(is_password_hashed(u["password_hash"]))
+                self.assertEqual(u["role"], "student")
+                mods = migrated.execute("SELECT module_id FROM module_progress WHERE user_email='old@campus.edu'").fetchall()
+                self.assertEqual([m["module_id"] for m in mods], ["ana-1"])
+        finally:
+            app_module.settings.DB_PATH = prev_path
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

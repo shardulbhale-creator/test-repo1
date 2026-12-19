@@ -7,6 +7,7 @@ import {
   exportUserDataJson,
   exportNotesMarkdown,
   pushCloudData,
+  signOutSession,
 } from "../../services/cloudSyncService";
 
 export default function AuthAccountModal({
@@ -131,9 +132,13 @@ export default function AuthAccountModal({
     setSuccessMsg("");
     try {
       const res = await pushCloudData(student.email, student, notes);
-      if (res.success) {
+      if (res.success && res.cloud) {
         setSuccessMsg("Cloud synchronization completed successfully!");
         onAccountUpdate(student, notes, res.syncedAt);
+      } else if (res.success && !res.cloud) {
+        setErrorMsg("Saved locally on this device. Please sign in to enable cloud sync.");
+      } else {
+        setErrorMsg(res.error || "Cloud sync failed. Please sign in again.");
       }
     } catch {
       setErrorMsg("Cloud sync failed. Data remains cached locally.");
@@ -142,9 +147,9 @@ export default function AuthAccountModal({
     }
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
     if (window.confirm("Are you sure you want to sign out? Your notes and progress are backed up.")) {
-      localStorage.removeItem("campus-ai-token");
+      await signOutSession();
       const guestStudent = {
         name: "Guest Student",
         email: "guest@campus.edu",

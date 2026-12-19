@@ -2,6 +2,8 @@
   "buildCommand": "cd campus-ai-frontend && npm install && npm run build",
   "outputDirectory": "campus-ai-frontend/dist",
   "rewrites": [
+    { "source": "/api/health", "destination": "/api/health.js" },
+    { "source": "/health", "destination": "/api/health.js" },
     { "source": "/api/chat", "destination": "/api/chat.js" },
     { "source": "/chat", "destination": "/api/chat.js" },
     { "source": "/api/quiz", "destination": "/api/quiz.js" },

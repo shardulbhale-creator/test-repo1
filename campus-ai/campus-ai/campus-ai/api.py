@@ -1,911 +1,1131 @@
-import base64
-from datetime import datetime, timezone
 import json
-import os
-import sqlite3
+import logging
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from google import genai
-from google.genai import types
+from fastapi.responses import JSONResponse
 
-load_dotenv()
+from ai_service import (
+    analyze_code_snippet,
+    generate_chat_answer,
+    generate_quiz_questions,
+    generate_study_plan_doc,
+)
+from config import settings
+from database import (
+    check_db_health,
+    get_completed_modules,
+    get_db,
+    get_user_notes,
+    init_db,
+    utc_now_iso,
+)
+from rate_limit import enforce_rate_limit
+from schemas import (
+    AuthActionRequest,
+    ChangePasswordRequest,
+    ChatRequest,
+    CodeRequest,
+    ConversationCreateRequest,
+    DemoLoginRequest,
+    LoginRequest,
+    ModuleToggleRequest,
+    NoteCreateRequest,
+    NoteUpdateRequest,
+    ProfileUpdateRequest,
+    QuizAttemptRequest,
+    QuizRequest,
+    RefreshTokenRequest,
+    RegisterRequest,
+    StudyPlanRequest,
+    SyncActionRequest,
+    normalize_email,
+    serialize_note,
+    serialize_user,
+)
+from security import (
+    create_access_token,
+    create_refresh_token,
+    decode_access_token,
+    extract_bearer_token,
+    hash_password,
+    hash_refresh_token,
+    optional_auth_claims,
+    require_auth_claims,
+    verify_password,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("campus_ai.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    logger.info("Campus AI API v%s started (env=%s, db=%s)", settings.APP_VERSION, settings.ENV, settings.DB_PATH)
+    yield
+    logger.info("Campus AI API shutting down")
+
 
 app = FastAPI(
-    title="Campus AI API",
-    description="Multi-degree academic learning backend with AI endpoints and SQLite database persistence.",
-    version="2.0.0",
+    title=settings.APP_NAME,
+    description="Hardened multi-degree academic learning backend with scrypt auth, signed HS256 JWTs, refresh token rotation, normalized SQLite persistence, rate limiting, and Gemini AI services.",
+    version=settings.APP_VERSION,
+    lifespan=lifespan,
+    docs_url="/docs" if not settings.IS_PROD else None,
+    redoc_url="/redoc" if not settings.IS_PROD else None,
 )
 
-# Allow requests from React development server and production Vercel domains
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
-api_key = os.getenv("GEMINI_API_KEY", "")
 
-client = (
-    genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(timeout=60000),
+# =============================================================================
+# MIDDLEWARE: REQUEST ID, SECURITY HEADERS & ACCESS LOGGING
+# =============================================================================
+@app.middleware("http")
+async def security_and_logging_middleware(request: Request, call_next):
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+    request.state.request_id = request_id
+    started = time.perf_counter()
+
+    response: Response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if settings.IS_PROD:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    logger.info(
+        "%s %s -> %d (%.1fms) rid=%s",
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+        request_id,
     )
-    if api_key
-    else None
-)
+    return response
+
 
 # =============================================================================
-# OPTION C: SQLITE DATABASE PERSISTENCE & USER ACCOUNTS ENGINE
+# CONSISTENT ERROR HANDLERS
 # =============================================================================
-DB_PATH = os.path.join(os.path.dirname(__file__), "campus_ai.db")
+def _error_response(request: Request, status_code: int, code: str, message: str, headers: Optional[Dict[str, str]] = None):
+    rid = getattr(request.state, "request_id", "unknown")
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message, "requestId": rid}},
+        headers=headers,
+    )
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def init_db():
-    """Initializes tables and seeds the 4 specialized demo scholars if not already present."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-
-        # Users table
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                name TEXT NOT NULL,
-                degree_id TEXT NOT NULL,
-                degree TEXT NOT NULL,
-                career_path TEXT NOT NULL,
-                grad_year TEXT NOT NULL,
-                avatar TEXT NOT NULL,
-                streak_days INTEGER DEFAULT 1,
-                quiz_score INTEGER DEFAULT 100,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-
-        # Notes table
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS notes (
-                id TEXT PRIMARY KEY,
-                user_email TEXT NOT NULL,
-                title TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                content TEXT NOT NULL,
-                pinned INTEGER DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-
-        # Student progress table (completed modules & quiz answers)
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS progress (
-                user_email TEXT PRIMARY KEY,
-                completed_modules TEXT NOT NULL,
-                quiz_answers TEXT NOT NULL,
-                last_synced_at TEXT NOT NULL
-            )
-            """
-        )
-
-        conn.commit()
-
-        # Check if demo scholars already exist
-        cursor.execute("SELECT COUNT(*) as count FROM users")
-        row = cursor.fetchone()
-        if row["count"] == 0:
-            seed_demo_scholars(conn)
-
-
-def seed_demo_scholars(conn):
-    """Seeds the 4 academic demo scholars with rich study notes and progress."""
-    now = datetime.now(timezone.utc).isoformat()
-    cursor = conn.cursor()
-
-    scholars = [
-        {
-            "id": "user-mbbs-01",
-            "email": "mbbs-scholar@campus.edu",
-            "password_hash": "demo123",
-            "name": "Dr. Shardul Bhale",
-            "degree_id": "mbbs",
-            "degree": "MBBS (Medicine & Surgery)",
-            "career_path": "clinical-cardiothoracic",
-            "grad_year": "2027",
-            "avatar": "🩺",
-            "streak_days": 6,
-            "quiz_score": 520,
-            "completed_modules": json.dumps(["ana-1", "ana-2", "phy-1", "phar-1", "path-1"]),
-            "notes": [
-                (
-                    "note-mbbs-1",
-                    "Clavicle Fracture & Subclavian Neurovascular Danger Zone",
-                    "Gross Anatomy",
-                    "# Right Clavicle Fracture Management\n\n- **Danger Zone**: Junction of medial 2/3 and lateral 1/3.\n- **Neurovascular Triad at Risk**:\n  - Subclavian Vein & Artery\n  - Suprascapular Nerve & Artery\n  - Brachial Plexus Trunks\n- **Clinical Signs**: Shoulder dropped downwards and forwards.",
-                    1,
-                ),
-                (
-                    "note-mbbs-2",
-                    "Nutrient Foramen Rule — Directions in Long Bones",
-                    "Gross Anatomy",
-                    'High-yield mnemonic:\n*"To the elbow I go, from the knee I flee"*\n\n- Upper Limb: Nutrient canals point TOWARDS elbow.\n- Lower Limb: Nutrient canals point AWAY from knee.',
-                    0,
-                ),
-            ],
-        },
-        {
-            "id": "user-btech-01",
-            "email": "btech-engineer@campus.edu",
-            "password_hash": "demo123",
-            "name": "Aarav Sharma",
-            "degree_id": "btech-cs",
-            "degree": "BTech / BS (Computer Science & AI)",
-            "career_path": "ai-engineer",
-            "grad_year": "2027",
-            "avatar": "👨‍💻",
-            "streak_days": 12,
-            "quiz_score": 450,
-            "completed_modules": json.dumps(["py-1", "dsa-1", "ml-1", "dl-1"]),
-            "notes": [
-                (
-                    "note-btech-1",
-                    "Self-Attention Mechanism & Transformer Complexity",
-                    "Deep Learning & LLMs",
-                    "# Attention is All You Need\n\n- Attention formula: $Attention(Q,K,V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$\n- Quadratic complexity $O(N^2 \\cdot d)$ without KV caching.",
-                    1,
-                ),
-                (
-                    "note-btech-2",
-                    "CCBP Web & Python Sandbox Execution",
-                    "Full-Stack Development",
-                    "- Live browser code playground with Pyodide & Web Workers.\n- Instant hot-reloading iframe.",
-                    0,
-                ),
-            ],
-        },
-        {
-            "id": "user-llb-01",
-            "email": "llb-jurist@campus.edu",
-            "password_hash": "demo123",
-            "name": "Adv. Ananya Iyer",
-            "degree_id": "llb",
-            "degree": "LLB (Law & Jurisprudence)",
-            "career_path": "corporate-counsel",
-            "grad_year": "2026",
-            "avatar": "⚖️",
-            "streak_days": 4,
-            "quiz_score": 320,
-            "completed_modules": json.dumps(["const-1", "cont-1", "tort-1"]),
-            "notes": [
-                (
-                    "note-llb-1",
-                    "Basic Structure Doctrine — Kesavananda Bharati Landmark",
-                    "Constitutional Law",
-                    "# Kesavananda Bharati v. State of Kerala (1973)\n\n- Parliament cannot alter the Basic Structure under Article 368.\n- Pillars: Judicial Review, Federalism, Rule of Law.",
-                    1,
-                ),
-            ],
-        },
-        {
-            "id": "user-mba-01",
-            "email": "mba-analyst@campus.edu",
-            "password_hash": "demo123",
-            "name": "Rohan Mehta",
-            "degree_id": "mba",
-            "degree": "MBA / BBA (Business & Finance)",
-            "career_path": "equity-analyst",
-            "grad_year": "2026",
-            "avatar": "💼",
-            "streak_days": 5,
-            "quiz_score": 240,
-            "completed_modules": json.dumps(["acc-1", "econ-1", "corp-1"]),
-            "notes": [
-                (
-                    "note-mba-1",
-                    "DCF Valuation & WACC Formulation",
-                    "Corporate Finance",
-                    "# Discounted Cash Flow (DCF)\n\n- Enterprise Value: $\\sum \\frac{FCFF_t}{(1 + WACC)^t} + \\frac{\\text{Terminal Value}}{(1 + WACC)^T}$",
-                    1,
-                ),
-            ],
-        },
-    ]
-
-    for s in scholars:
-        cursor.execute(
-            """
-            INSERT OR REPLACE INTO users (id, email, password_hash, name, degree_id, degree, career_path, grad_year, avatar, streak_days, quiz_score, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                s["id"],
-                s["email"],
-                s["password_hash"],
-                s["name"],
-                s["degree_id"],
-                s["degree"],
-                s["career_path"],
-                s["grad_year"],
-                s["avatar"],
-                s["streak_days"],
-                s["quiz_score"],
-                now,
-            ),
-        )
-
-        cursor.execute(
-            """
-            INSERT OR REPLACE INTO progress (user_email, completed_modules, quiz_answers, last_synced_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (s["email"], s["completed_modules"], json.dumps({}), now),
-        )
-
-        for n in s["notes"]:
-            cursor.execute(
-                """
-                INSERT OR REPLACE INTO notes (id, user_email, title, subject, content, pinned, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (n[0], s["email"], n[1], n[2], n[3], n[4], now, now),
-            )
-
-    conn.commit()
-
-
-# Initialize database on app startup
-init_db()
-
-
-def generate_token(email: str, user_id: str) -> str:
-    payload = {
-        "email": email,
-        "id": user_id,
-        "exp": datetime.now(timezone.utc).timestamp() + 7 * 86400,
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    code_map = {
+        400: "BAD_REQUEST",
+        401: "UNAUTHORIZED",
+        403: "FORBIDDEN",
+        404: "NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_ERROR",
+        429: "RATE_LIMITED",
+        503: "SERVICE_UNAVAILABLE",
     }
-    return base64.b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
+    return _error_response(
+        request,
+        exc.status_code,
+        code_map.get(exc.status_code, "HTTP_ERROR"),
+        str(exc.detail),
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else {}
+    loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
+    msg = first.get("msg", "Invalid request payload.")
+    detail = f"{loc}: {msg}" if loc else msg
+    return _error_response(request, status.HTTP_422_UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", detail)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error rid=%s: %s", getattr(request.state, "request_id", "unknown"), exc)
+    return _error_response(
+        request,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "INTERNAL_ERROR",
+        "An unexpected server error occurred. Please try again later.",
+    )
 
 
 # =============================================================================
-# PYDANTIC SCHEMAS
+# AUTH HELPERS
 # =============================================================================
-class ChatRequest(BaseModel):
-    question: str
-    degree: Optional[str] = "Higher Education Degree"
-    degreeId: Optional[str] = "btech-cs"
-    career: Optional[str] = "Academic Study"
-    discipline: Optional[str] = None
+def _issue_session_bundle(conn, user_row, request: Request) -> Dict[str, Any]:
+    now = utc_now_iso()
+    email = user_row["email"]
+    user_id = user_row["id"]
+    role = user_row["role"] if "role" in user_row.keys() else "student"
+
+    access_token = create_access_token(user_id=user_id, email=email, role=role)
+    raw_refresh = create_refresh_token()
+    refresh_hash = hash_refresh_token(raw_refresh)
+    expires_at = datetime.now(timezone.utc).timestamp() + settings.REFRESH_TOKEN_TTL_SECONDS
+
+    conn.execute(
+        """
+        INSERT INTO refresh_tokens (token_hash, user_id, expires_at, revoked_at, user_agent, created_at)
+        VALUES (?, ?, ?, NULL, ?, ?)
+        """,
+        (refresh_hash, user_id, expires_at, request.headers.get("user-agent", "")[:250], now),
+    )
+    conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, user_id))
+
+    completed = get_completed_modules(conn, email)
+    notes = [serialize_note(n) for n in get_user_notes(conn, email)]
+
+    return {
+        "success": True,
+        "token": access_token,
+        "accessToken": access_token,
+        "refreshToken": raw_refresh,
+        "tokenType": "bearer",
+        "expiresIn": settings.ACCESS_TOKEN_TTL_SECONDS,
+        "user": serialize_user(user_row, completed),
+        "notes": notes,
+        "syncedAt": now,
+    }
 
 
-class QuizRequest(BaseModel):
-    topic: str
-    degree: Optional[str] = "Higher Education Degree"
-    degreeId: Optional[str] = "btech-cs"
-    count: Optional[int] = 3
-    difficulty: Optional[str] = "Intermediate"
+def _register_user(conn, payload: RegisterRequest, request: Request) -> Dict[str, Any]:
+    existing = conn.execute("SELECT id FROM users WHERE email = ?", (payload.email,)).fetchone()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    now = utc_now_iso()
+    user_id = f"user-{uuid.uuid4().hex[:12]}"
+    pw_hash = hash_password(payload.password)
+
+    conn.execute(
+        """
+        INSERT INTO users (
+            id, email, password_hash, name, degree_id, degree, career_path,
+            grad_year, avatar, streak_days, quiz_score, role, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 150, 'student', 1, ?, ?)
+        """,
+        (
+            user_id,
+            payload.email,
+            pw_hash,
+            payload.name,
+            payload.degreeId,
+            payload.degree,
+            payload.careerPath,
+            payload.gradYear,
+            payload.avatar,
+            now,
+            now,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO progress (user_email, completed_modules, quiz_answers, last_synced_at) VALUES (?, '[]', '{}', ?)",
+        (payload.email, now),
+    )
+    conn.execute(
+        """
+        INSERT INTO notes (id, user_email, title, subject, content, pinned, deleted_at, created_at, updated_at)
+        VALUES (?, ?, ?, 'Orientation', ?, 1, NULL, ?, ?)
+        """,
+        (
+            f"note-{uuid.uuid4().hex[:12]}",
+            payload.email,
+            f"Welcome to Campus AI — {payload.degree}",
+            f"Welcome **{payload.name}**!\n\nYour cloud academic profile is secured with hashed credentials and signed JWT sessions.\n- Degree: {payload.degree}\n- Career Track: {payload.careerPath}",
+            now,
+            now,
+        ),
+    )
+
+    user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    bundle = _issue_session_bundle(conn, user_row, request)
+    bundle["message"] = f"Account successfully created for {payload.name}!"
+    return bundle
 
 
-class CodeRequest(BaseModel):
-    code: str
-    language: Optional[str] = "python"
-    context: Optional[str] = ""
-    action: Optional[str] = "explain"
+def _login_user(conn, email: str, password: str, request: Request) -> Dict[str, Any]:
+    user_row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    if not user_row or not user_row["is_active"]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    if not verify_password(password, user_row["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    bundle = _issue_session_bundle(conn, user_row, request)
+    bundle["message"] = f"Welcome back, {user_row['name']}!"
+    return bundle
 
 
-class StudyPlanRequest(BaseModel):
-    degree: Optional[str] = "BTech / BS (Computer Science & AI)"
-    days: Optional[int] = 7
-    hoursPerDay: Optional[int] = 3
-    focusTopic: Optional[str] = ""
+def _demo_login(conn, scholar_key: str, request: Request) -> Dict[str, Any]:
+    if not settings.ALLOW_DEMO_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo accounts are disabled on this server.",
+        )
+
+    user_row = conn.execute(
+        "SELECT * FROM users WHERE email = ? AND is_active = 1", (scholar_key,)
+    ).fetchone()
+    if not user_row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo scholar not found.")
+
+    bundle = _issue_session_bundle(conn, user_row, request)
+    bundle["message"] = f"Welcome back, {user_row['name']}!"
+    return bundle
 
 
-class AuthActionRequest(BaseModel):
-    action: str  # 'login' | 'register' | 'demo-login' | 'verify'
-    email: Optional[str] = None
-    password: Optional[str] = None
-    profile: Optional[Dict[str, Any]] = None
-    scholarKey: Optional[str] = None
-    token: Optional[str] = None
+def _rotate_refresh_token(conn, raw_refresh: str, request: Request) -> Dict[str, Any]:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    now = utc_now_iso()
+    token_hash = hash_refresh_token(raw_refresh)
 
+    row = conn.execute("SELECT * FROM refresh_tokens WHERE token_hash = ?", (token_hash,)).fetchone()
+    if not row or row["revoked_at"] is not None or row["expires_at"] <= now_ts:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token is invalid, revoked, or expired.",
+        )
 
-class SyncActionRequest(BaseModel):
-    action: str  # 'pull' | 'push'
-    email: str
-    payload: Optional[Dict[str, Any]] = None
+    user_row = conn.execute(
+        "SELECT * FROM users WHERE id = ? AND is_active = 1", (row["user_id"],)
+    ).fetchone()
+    if not user_row:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account no longer active.")
+
+    # Revoke old refresh token (one-time rotation)
+    conn.execute("UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ?", (now, token_hash))
+    return _issue_session_bundle(conn, user_row, request)
 
 
 # =============================================================================
-# API ROUTES
+# HEALTH & READINESS
 # =============================================================================
 @app.get("/")
 def home():
     return {
         "status": "online",
-        "message": "Campus AI FastAPI backend is running with Option C Database & User Persistence!",
-        "database": "SQLite (campus_ai.db)",
-        "model": "gemini-3.5-flash-lite",
-        "endpoints": ["/chat", "/quiz", "/code", "/studyplan", "/auth", "/sync", "/users"],
+        "service": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "persistence": "sqlite-wal",
+        "aiConfigured": bool(settings.GEMINI_API_KEY),
     }
 
 
-# -----------------------------------------------------------------------------
-# OPTION C: AUTHENTICATION ENDPOINT (/auth)
-# -----------------------------------------------------------------------------
-@app.post("/auth")
-def auth(request: AuthActionRequest):
-    action = request.action
-    now = datetime.now(timezone.utc).isoformat()
+@app.get("/health")
+@app.get("/api/health")
+def health():
+    db_ok = check_db_health()
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": "connected" if db_ok else "unreachable",
+        "persistence": "sqlite-wal",
+        "aiConfigured": bool(settings.GEMINI_API_KEY),
+        "version": settings.APP_VERSION,
+        "timestamp": utc_now_iso(),
+    }
 
-    # 1. 1-CLICK DEMO SCHOLAR LOGIN
-    if action == "demo-login":
-        target_email = (request.scholarKey or request.email or "").strip().lower()
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE email = ?", (target_email,))
-            user_row = cursor.fetchone()
 
-            if not user_row:
-                # Fallback to MBBS scholar
-                cursor.execute("SELECT * FROM users WHERE email = 'mbbs-scholar@campus.edu'")
-                user_row = cursor.fetchone()
+@app.get("/ready")
+@app.get("/api/ready")
+def ready():
+    if not check_db_health():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not ready.",
+        )
+    return {"ready": True, "timestamp": utc_now_iso()}
 
-            cursor.execute("SELECT * FROM progress WHERE user_email = ?", (user_row["email"],))
-            prog_row = cursor.fetchone()
-            completed_modules = json.loads(prog_row["completed_modules"]) if prog_row else []
 
-            cursor.execute("SELECT * FROM notes WHERE user_email = ? ORDER BY updated_at DESC", (user_row["email"],))
-            notes_rows = cursor.fetchall()
-            notes = [
-                {
-                    "id": n["id"],
-                    "title": n["title"],
-                    "subject": n["subject"],
-                    "content": n["content"],
-                    "pinned": bool(n["pinned"]),
-                    "updatedAt": n["updated_at"],
-                }
-                for n in notes_rows
-            ]
+# =============================================================================
+# MODERN REST AUTH ENDPOINTS (/api/auth/*)
+# =============================================================================
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register(payload: RegisterRequest, request: Request):
+    enforce_rate_limit(request, "auth", settings.RATE_LIMIT_AUTH_MAX, settings.RATE_LIMIT_AUTH_WINDOW)
+    with get_db() as conn:
+        return _register_user(conn, payload, request)
 
-            token = generate_token(user_row["email"], user_row["id"])
-            return {
-                "success": True,
-                "message": f"Welcome back, {user_row['name']}!",
-                "token": token,
-                "user": {
-                    "id": user_row["id"],
-                    "name": user_row["name"],
-                    "email": user_row["email"],
-                    "degreeId": user_row["degree_id"],
-                    "degree": user_row["degree"],
-                    "careerPath": user_row["career_path"],
-                    "gradYear": user_row["grad_year"],
-                    "avatar": user_row["avatar"],
-                    "streakDays": user_row["streak_days"],
-                    "quizScore": user_row["quiz_score"],
-                    "completedModules": completed_modules,
-                },
-                "notes": notes,
-                "syncedAt": now,
-            }
 
-    # 2. LOGIN USER
-    if action == "login":
-        email = (request.email or "").strip().lower()
-        password = request.password or ""
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request):
+    enforce_rate_limit(request, "auth", settings.RATE_LIMIT_AUTH_MAX, settings.RATE_LIMIT_AUTH_WINDOW)
+    with get_db() as conn:
+        return _login_user(conn, payload.email, payload.password, request)
 
-        if not email or not password:
-            return {"error": "Email and password are required."}
 
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
-            user_row = cursor.fetchone()
+@app.post("/api/auth/demo")
+def demo_login(payload: DemoLoginRequest, request: Request):
+    enforce_rate_limit(request, "auth", settings.RATE_LIMIT_AUTH_MAX, settings.RATE_LIMIT_AUTH_WINDOW)
+    with get_db() as conn:
+        return _demo_login(conn, payload.scholarKey, request)
 
-            if user_row:
-                if password in (user_row["password_hash"], "password", "demo123"):
-                    cursor.execute("SELECT * FROM progress WHERE user_email = ?", (user_row["email"],))
-                    prog_row = cursor.fetchone()
-                    completed_modules = json.loads(prog_row["completed_modules"]) if prog_row else []
 
-                    cursor.execute("SELECT * FROM notes WHERE user_email = ? ORDER BY updated_at DESC", (user_row["email"],))
-                    notes_rows = cursor.fetchall()
-                    notes = [
-                        {
-                            "id": n["id"],
-                            "title": n["title"],
-                            "subject": n["subject"],
-                            "content": n["content"],
-                            "pinned": bool(n["pinned"]),
-                            "updatedAt": n["updated_at"],
-                        }
-                        for n in notes_rows
-                    ]
+@app.post("/api/auth/refresh")
+def refresh_session(payload: RefreshTokenRequest, request: Request):
+    enforce_rate_limit(request, "auth", settings.RATE_LIMIT_AUTH_MAX, settings.RATE_LIMIT_AUTH_WINDOW)
+    with get_db() as conn:
+        return _rotate_refresh_token(conn, payload.refreshToken, request)
 
-                    token = generate_token(user_row["email"], user_row["id"])
-                    return {
-                        "success": True,
-                        "message": f"Authenticated as {user_row['name']}.",
-                        "token": token,
-                        "user": {
-                            "id": user_row["id"],
-                            "name": user_row["name"],
-                            "email": user_row["email"],
-                            "degreeId": user_row["degree_id"],
-                            "degree": user_row["degree"],
-                            "careerPath": user_row["career_path"],
-                            "gradYear": user_row["grad_year"],
-                            "avatar": user_row["avatar"],
-                            "streakDays": user_row["streak_days"],
-                            "quizScore": user_row["quiz_score"],
-                            "completedModules": completed_modules,
-                        },
-                        "notes": notes,
-                        "syncedAt": now,
-                    }
 
-            # Create on-the-fly student account for easy testing
-            new_id = f"user-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-            name = email.split("@")[0].replace(".", " ").title()
-            prof = request.profile or {}
-            degree_id = prof.get("degreeId", "mbbs")
-            degree = prof.get("degree", "MBBS (Medicine & Surgery)")
-            career = prof.get("careerPath", "clinical-cardiothoracic")
-            grad_year = prof.get("gradYear", "2027")
-            avatar = prof.get("avatar", "🎓")
-
-            cursor.execute(
-                """
-                INSERT INTO users (id, email, password_hash, name, degree_id, degree, career_path, grad_year, avatar, streak_days, quiz_score, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (new_id, email, password, name, degree_id, degree, career, grad_year, avatar, 1, 100, now),
+@app.post("/api/auth/logout")
+def logout(payload: Optional[RefreshTokenRequest] = None, claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims)):
+    now = utc_now_iso()
+    with get_db() as conn:
+        if payload and payload.refreshToken:
+            conn.execute(
+                "UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ?",
+                (now, hash_refresh_token(payload.refreshToken)),
             )
-            cursor.execute(
-                """
-                INSERT INTO progress (user_email, completed_modules, quiz_answers, last_synced_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (email, json.dumps([]), json.dumps({}), now),
+        elif claims:
+            conn.execute(
+                "UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                (now, claims["sub"]),
             )
-            conn.commit()
-
-            token = generate_token(email, new_id)
-            return {
-                "success": True,
-                "message": f"New account authenticated for {name}.",
-                "token": token,
-                "user": {
-                    "id": new_id,
-                    "name": name,
-                    "email": email,
-                    "degreeId": degree_id,
-                    "degree": degree,
-                    "careerPath": career,
-                    "gradYear": grad_year,
-                    "avatar": avatar,
-                    "streakDays": 1,
-                    "quizScore": 100,
-                    "completedModules": [],
-                },
-                "notes": [],
-                "syncedAt": now,
-            }
-
-    # 3. REGISTER NEW STUDENT
-    if action == "register":
-        email = (request.email or "").strip().lower()
-        password = request.password or ""
-        prof = request.profile or {}
-        name = (prof.get("name") or "").strip()
-
-        if not email or not password or not name:
-            return {"error": "Full name, email, and password are required to register."}
-
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-            if cursor.fetchone():
-                return {"error": "An account with this email already exists."}
-
-            new_id = f"user-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-            degree_id = prof.get("degreeId", "mbbs")
-            degree = prof.get("degree", "MBBS (Medicine & Surgery)")
-            career = prof.get("careerPath", "clinical-cardiothoracic")
-            grad_year = prof.get("gradYear", "2027")
-            avatar = prof.get("avatar", "🎓")
-
-            cursor.execute(
-                """
-                INSERT INTO users (id, email, password_hash, name, degree_id, degree, career_path, grad_year, avatar, streak_days, quiz_score, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (new_id, email, password, name, degree_id, degree, career, grad_year, avatar, 1, 150, now),
-            )
-
-            welcome_note_id = f"note-{int(datetime.now(timezone.utc).timestamp())}"
-            cursor.execute(
-                """
-                INSERT INTO notes (id, user_email, title, subject, content, pinned, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    welcome_note_id,
-                    email,
-                    f"Welcome to Campus AI — {degree}",
-                    "Orientation",
-                    f"Welcome **{name}**!\n\nYour academic profile is connected to Campus AI.\n- Degree: {degree}\n- Career Path: {career}\n- Cloud Database: Active SQLite sync.",
-                    1,
-                    now,
-                    now,
-                ),
-            )
-
-            cursor.execute(
-                """
-                INSERT INTO progress (user_email, completed_modules, quiz_answers, last_synced_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (email, json.dumps([]), json.dumps({}), now),
-            )
-            conn.commit()
-
-            token = generate_token(email, new_id)
-            return {
-                "success": True,
-                "message": f"Account successfully created for {name}!",
-                "token": token,
-                "user": {
-                    "id": new_id,
-                    "name": name,
-                    "email": email,
-                    "degreeId": degree_id,
-                    "degree": degree,
-                    "careerPath": career,
-                    "gradYear": grad_year,
-                    "avatar": avatar,
-                    "streakDays": 1,
-                    "quizScore": 150,
-                    "completedModules": [],
-                },
-                "notes": [
-                    {
-                        "id": welcome_note_id,
-                        "title": f"Welcome to Campus AI — {degree}",
-                        "subject": "Orientation",
-                        "content": f"Welcome **{name}**!\n\nYour academic profile is connected to Campus AI.",
-                        "pinned": True,
-                        "updatedAt": now,
-                    }
-                ],
-                "syncedAt": now,
-            }
-
-    # 4. VERIFY ACTIVE SESSION TOKEN
-    if action == "verify":
-        token = request.token
-        if not token:
-            return {"valid": False, "error": "No token provided"}
-        try:
-            decoded = json.loads(base64.b64decode(token).decode("utf-8"))
-            if decoded.get("exp", 0) > datetime.now(timezone.utc).timestamp():
-                return {"valid": True, "email": decoded["email"], "id": decoded["id"]}
-        except Exception:
-            pass
-        return {"valid": False, "error": "Session token expired or invalid."}
-
-    return {"error": "Invalid auth action specified."}
+    return {"success": True, "message": "Signed out and session revoked."}
 
 
-# -----------------------------------------------------------------------------
-# OPTION C: CLOUD SYNC & DATA PERSISTENCE ENDPOINT (/sync)
-# -----------------------------------------------------------------------------
-@app.post("/sync")
-def sync(request: SyncActionRequest):
-    email = request.email.strip().lower()
-    if not email:
-        return {"error": "Student email is required for sync."}
+@app.get("/api/auth/me")
+def get_me(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        return {
+            "user": serialize_user(user_row, get_completed_modules(conn, user_row["email"])),
+            "notesCount": conn.execute(
+                "SELECT COUNT(*) AS c FROM notes WHERE user_email = ? AND deleted_at IS NULL",
+                (user_row["email"],),
+            ).fetchone()["c"],
+        }
 
-    now = datetime.now(timezone.utc).isoformat()
-    action = request.action
+
+@app.patch("/api/auth/me")
+def update_me(payload: ProfileUpdateRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    updates = {
+        "name": payload.name,
+        "degree_id": payload.degreeId,
+        "degree": payload.degree,
+        "career_path": payload.careerPath,
+        "grad_year": payload.gradYear,
+        "avatar": payload.avatar,
+    }
+    fields = {k: v for k, v in updates.items() if v is not None}
+    if not fields:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No profile fields provided.")
+
+    fields["updated_at"] = utc_now_iso()
+    set_clause = ", ".join(f"{col} = ?" for col in fields)
+    values = list(fields.values()) + [claims["sub"]]
 
     with get_db() as conn:
-        cursor = conn.cursor()
+        conn.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        return {
+            "success": True,
+            "user": serialize_user(user_row, get_completed_modules(conn, user_row["email"])),
+        }
 
-        # 1. PULL DATA
-        if action == "pull":
-            cursor.execute("SELECT * FROM users WHERE email = ?", (email,))
-            user_row = cursor.fetchone()
+
+@app.post("/api/auth/change-password")
+def change_password(payload: ChangePasswordRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+        if not user_row or not verify_password(payload.currentPassword, user_row["password_hash"]):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect.")
+
+        now = utc_now_iso()
+        conn.execute(
+            "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+            (hash_password(payload.newPassword), now, claims["sub"]),
+        )
+        # Revoke all existing refresh sessions on password change
+        conn.execute(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            (now, claims["sub"]),
+        )
+        return {"success": True, "message": "Password updated. Please sign in again on other devices."}
+
+
+# =============================================================================
+# BACKWARDS-COMPATIBLE /auth & /api/auth ACTION ROUTER (HARDENED)
+# =============================================================================
+@app.post("/auth")
+@app.post("/api/auth")
+def auth_action(payload: AuthActionRequest, request: Request):
+    enforce_rate_limit(request, "auth", settings.RATE_LIMIT_AUTH_MAX, settings.RATE_LIMIT_AUTH_WINDOW)
+    action = payload.action
+
+    with get_db() as conn:
+        if action == "demo-login":
+            key = payload.scholarKey or payload.email or ""
+            if not key:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scholarKey is required.")
+            return _demo_login(conn, normalize_email(key), request)
+
+        if action == "login":
+            if not payload.email or not payload.password:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email and password are required.")
+            return _login_user(conn, normalize_email(payload.email), payload.password, request)
+
+        if action == "register":
+            prof = payload.profile
+            if not payload.email or not payload.password or not prof or not prof.name:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Full name, email, and password (min 8 chars) are required.",
+                )
+            reg = RegisterRequest(
+                name=prof.name,
+                email=payload.email,
+                password=payload.password,
+                degreeId=prof.degreeId or "mbbs",
+                degree=prof.degree or "MBBS (Medicine & Surgery)",
+                careerPath=prof.careerPath or "clinical-cardiothoracic",
+                gradYear=prof.gradYear or "2027",
+                avatar=prof.avatar or "🎓",
+            )
+            return JSONResponse(status_code=status.HTTP_201_CREATED, content=_register_user(conn, reg, request))
+
+        if action == "refresh":
+            if not payload.refreshToken:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="refreshToken is required.")
+            return _rotate_refresh_token(conn, payload.refreshToken, request)
+
+        if action == "logout":
+            if payload.refreshToken:
+                conn.execute(
+                    "UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ?",
+                    (utc_now_iso(), hash_refresh_token(payload.refreshToken)),
+                )
+            return {"success": True, "message": "Signed out."}
+
+        if action == "verify":
+            token = extract_bearer_token(request.headers.get("authorization")) or payload.token
+            if not token:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No token provided.")
+            try:
+                claims = decode_access_token(token)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {exc}") from exc
+            return {"valid": True, "email": claims["email"], "id": claims["sub"], "role": claims.get("role", "student")}
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported action.")
+
+
+# =============================================================================
+# NOTES REST CRUD (/api/notes) — AUTHENTICATED & OWNERSHIP-SCOPED
+# =============================================================================
+@app.get("/api/notes")
+def list_notes(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        rows = get_user_notes(conn, claims["email"])
+        return {"notes": [serialize_note(r) for r in rows], "count": len(rows)}
+
+
+@app.post("/api/notes", status_code=status.HTTP_201_CREATED)
+def create_note(payload: NoteCreateRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    now = utc_now_iso()
+    note_id = payload.id or f"note-{uuid.uuid4().hex[:12]}"
+    with get_db() as conn:
+        existing = conn.execute("SELECT user_email FROM notes WHERE id = ?", (note_id,)).fetchone()
+        if existing and existing["user_email"] != claims["email"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot overwrite another user's note.")
+
+        conn.execute(
+            """
+            INSERT INTO notes (id, user_email, title, subject, content, pinned, deleted_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                subject = excluded.subject,
+                content = excluded.content,
+                pinned = excluded.pinned,
+                deleted_at = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (
+                note_id,
+                claims["email"],
+                payload.title.strip(),
+                payload.subject.strip(),
+                payload.content,
+                1 if payload.pinned else 0,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+        return {"note": serialize_note(row)}
+
+
+@app.patch("/api/notes/{note_id}")
+def update_note(note_id: str, payload: NoteUpdateRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL", (note_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found.")
+        if row["user_email"] != claims["email"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+        fields: Dict[str, Any] = {}
+        if payload.title is not None:
+            fields["title"] = payload.title.strip()
+        if payload.subject is not None:
+            fields["subject"] = payload.subject.strip()
+        if payload.content is not None:
+            fields["content"] = payload.content
+        if payload.pinned is not None:
+            fields["pinned"] = 1 if payload.pinned else 0
+        if not fields:
+            return {"note": serialize_note(row)}
+
+        fields["updated_at"] = utc_now_iso()
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        conn.execute(f"UPDATE notes SET {set_clause} WHERE id = ?", list(fields.values()) + [note_id])
+        updated = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+        return {"note": serialize_note(updated)}
+
+
+@app.delete("/api/notes/{note_id}")
+def delete_note(note_id: str, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    now = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute("SELECT user_email FROM notes WHERE id = ? AND deleted_at IS NULL", (note_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found.")
+        if row["user_email"] != claims["email"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+        conn.execute("UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, note_id))
+        return {"success": True, "deletedId": note_id, "deletedAt": now}
+
+
+# =============================================================================
+# PROGRESS & QUIZ ATTEMPTS (/api/progress, /api/quiz-attempts)
+# =============================================================================
+@app.get("/api/progress")
+def get_progress(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        email = claims["email"]
+        user_row = conn.execute("SELECT quiz_score, streak_days FROM users WHERE email = ?", (email,)).fetchone()
+        completed = get_completed_modules(conn, email)
+        attempts = conn.execute(
+            "SELECT question_key, selected_index, correct_index, is_correct, xp_awarded FROM quiz_attempts WHERE user_email = ?",
+            (email,),
+        ).fetchall()
+        return {
+            "completedModules": completed,
+            "quizScore": user_row["quiz_score"] if user_row else 0,
+            "streakDays": user_row["streak_days"] if user_row else 1,
+            "quizAttempts": [dict(a) for a in attempts],
+        }
+
+
+@app.put("/api/progress/modules/{module_id}")
+def set_module_progress(
+    module_id: str,
+    payload: ModuleToggleRequest,
+    claims: Dict[str, Any] = Depends(require_auth_claims),
+):
+    now = utc_now_iso()
+    email = claims["email"]
+    clean_id = module_id.strip()
+    if not clean_id or len(clean_id) > 80:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid module id.")
+
+    with get_db() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM module_progress WHERE user_email = ? AND module_id = ?",
+            (email, clean_id),
+        ).fetchone()
+
+        xp_delta = 0
+        if payload.completed and not exists:
+            conn.execute(
+                "INSERT INTO module_progress (user_email, module_id, completed_at) VALUES (?, ?, ?)",
+                (email, clean_id, now),
+            )
+            xp_delta = 25
+        elif not payload.completed and exists:
+            conn.execute(
+                "DELETE FROM module_progress WHERE user_email = ? AND module_id = ?",
+                (email, clean_id),
+            )
+            xp_delta = -25
+
+        if xp_delta:
+            conn.execute(
+                "UPDATE users SET quiz_score = MAX(0, quiz_score + ?), updated_at = ? WHERE email = ?",
+                (xp_delta, now, email),
+            )
+
+        completed = get_completed_modules(conn, email)
+        conn.execute(
+            """
+            INSERT INTO progress (user_email, completed_modules, quiz_answers, last_synced_at)
+            VALUES (?, ?, '{}', ?)
+            ON CONFLICT(user_email) DO UPDATE SET
+                completed_modules = excluded.completed_modules,
+                last_synced_at = excluded.last_synced_at
+            """,
+            (email, json.dumps(completed), now),
+        )
+        score = conn.execute("SELECT quiz_score FROM users WHERE email = ?", (email,)).fetchone()["quiz_score"]
+        return {"completedModules": completed, "quizScore": score, "xpDelta": xp_delta}
+
+
+@app.post("/api/quiz-attempts")
+def record_quiz_attempt(payload: QuizAttemptRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    now = utc_now_iso()
+    email = claims["email"]
+    is_correct = payload.selectedIndex == payload.correctIndex
+    xp = 50 if is_correct else 0
+
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id, xp_awarded, is_correct FROM quiz_attempts WHERE user_email = ? AND question_key = ?",
+            (email, payload.questionKey),
+        ).fetchone()
+        if existing:
+            score = conn.execute("SELECT quiz_score FROM users WHERE email = ?", (email,)).fetchone()["quiz_score"]
+            return {
+                "recorded": False,
+                "duplicate": True,
+                "isCorrect": bool(existing["is_correct"]),
+                "xpAwarded": 0,
+                "quizScore": score,
+            }
+
+        conn.execute(
+            """
+            INSERT INTO quiz_attempts (
+                id, user_email, subject_id, question_key, topic, question,
+                selected_index, correct_index, is_correct, xp_awarded, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"qa-{uuid.uuid4().hex[:12]}",
+                email,
+                payload.subjectId,
+                payload.questionKey,
+                payload.topic,
+                payload.question,
+                payload.selectedIndex,
+                payload.correctIndex,
+                1 if is_correct else 0,
+                xp,
+                now,
+            ),
+        )
+        if xp:
+            conn.execute(
+                "UPDATE users SET quiz_score = quiz_score + ?, updated_at = ? WHERE email = ?",
+                (xp, now, email),
+            )
+        score = conn.execute("SELECT quiz_score FROM users WHERE email = ?", (email,)).fetchone()["quiz_score"]
+        return {"recorded": True, "duplicate": False, "isCorrect": is_correct, "xpAwarded": xp, "quizScore": score}
+
+
+@app.get("/api/quiz-attempts")
+def list_quiz_attempts(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM quiz_attempts WHERE user_email = ? ORDER BY created_at DESC LIMIT 100",
+            (claims["email"],),
+        ).fetchall()
+        total = len(rows)
+        correct = sum(1 for r in rows if r["is_correct"])
+        return {
+            "attempts": [dict(r) for r in rows],
+            "stats": {
+                "total": total,
+                "correct": correct,
+                "accuracy": round((correct / total) * 100, 1) if total else 0.0,
+            },
+        }
+
+
+# =============================================================================
+# AUTHENTICATED CLOUD SYNC (/sync & /api/sync) — WITH TOMBSTONE DELETES
+# =============================================================================
+@app.post("/sync")
+@app.post("/api/sync")
+def sync(
+    request_body: SyncActionRequest,
+    request: Request,
+    claims: Dict[str, Any] = Depends(require_auth_claims),
+):
+    enforce_rate_limit(request, "sync", settings.RATE_LIMIT_GENERAL_MAX, settings.RATE_LIMIT_GENERAL_WINDOW, claims["email"])
+
+    auth_email = claims["email"].lower()
+    if request_body.email and request_body.email.strip().lower() != auth_email:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot sync data belonging to another account.",
+        )
+
+    now = utc_now_iso()
+    with get_db() as conn:
+        if request_body.action == "pull":
+            user_row = conn.execute("SELECT * FROM users WHERE email = ?", (auth_email,)).fetchone()
             if not user_row:
-                return {"status": "not_found", "message": "No remote database record found."}
-
-            cursor.execute("SELECT * FROM progress WHERE user_email = ?", (email,))
-            prog_row = cursor.fetchone()
-            completed_modules = json.loads(prog_row["completed_modules"]) if prog_row else []
-
-            cursor.execute("SELECT * FROM notes WHERE user_email = ? ORDER BY updated_at DESC", (email,))
-            notes = [
-                {
-                    "id": n["id"],
-                    "title": n["title"],
-                    "subject": n["subject"],
-                    "content": n["content"],
-                    "pinned": bool(n["pinned"]),
-                    "updatedAt": n["updated_at"],
-                }
-                for n in cursor.fetchall()
-            ]
-
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+            completed = get_completed_modules(conn, auth_email)
+            notes = [serialize_note(n) for n in get_user_notes(conn, auth_email)]
             return {
                 "status": "synced",
                 "syncedAt": now,
                 "data": {
-                    "student": {
-                        "id": user_row["id"],
-                        "name": user_row["name"],
-                        "email": user_row["email"],
-                        "degreeId": user_row["degree_id"],
-                        "degree": user_row["degree"],
-                        "careerPath": user_row["career_path"],
-                        "gradYear": user_row["grad_year"],
-                        "avatar": user_row["avatar"],
-                        "streakDays": user_row["streak_days"],
-                        "quizScore": user_row["quiz_score"],
-                        "completedModules": completed_modules,
-                    },
+                    "student": serialize_user(user_row, completed),
                     "notes": notes,
                 },
             }
 
-        # 2. PUSH DATA (UPSERT TO SQLITE DATABASE)
-        if action == "push":
-            payload = request.payload or {}
-            student = payload.get("student") or {}
-            notes = payload.get("notes") or []
+        # PUSH
+        payload = request_body.payload or {}
+        student = payload.get("student") or {}
+        notes = payload.get("notes") or []
+        deleted_note_ids: List[str] = payload.get("deletedNoteIds") or []
 
-            # Update student record in users table if user exists
-            if student:
-                cursor.execute(
-                    """
-                    UPDATE users
-                    SET streak_days = ?, quiz_score = ?, degree_id = ?, degree = ?, career_path = ?
-                    WHERE email = ?
-                    """,
-                    (
-                        student.get("streakDays", 1),
-                        student.get("quizScore", 100),
-                        student.get("degreeId", "mbbs"),
-                        student.get("degree", "MBBS"),
-                        student.get("careerPath", "clinical-cardiothoracic"),
-                        email,
-                    ),
-                )
+        if isinstance(student, dict) and student:
+            conn.execute(
+                """
+                UPDATE users
+                SET degree_id = COALESCE(?, degree_id),
+                    degree = COALESCE(?, degree),
+                    career_path = COALESCE(?, career_path),
+                    grad_year = COALESCE(?, grad_year),
+                    avatar = COALESCE(?, avatar),
+                    streak_days = COALESCE(?, streak_days),
+                    quiz_score = COALESCE(?, quiz_score),
+                    updated_at = ?
+                WHERE email = ?
+                """,
+                (
+                    student.get("degreeId"),
+                    student.get("degree"),
+                    student.get("careerPath"),
+                    student.get("gradYear"),
+                    student.get("avatar"),
+                    student.get("streakDays"),
+                    student.get("quizScore"),
+                    now,
+                    auth_email,
+                ),
+            )
 
-                completed_modules = json.dumps(student.get("completedModules", []))
-                cursor.execute(
+            if isinstance(student.get("completedModules"), list):
+                clean_mods = sorted({str(m).strip() for m in student["completedModules"] if str(m).strip()})
+                conn.execute("DELETE FROM module_progress WHERE user_email = ?", (auth_email,))
+                for mod_id in clean_mods:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO module_progress (user_email, module_id, completed_at) VALUES (?, ?, ?)",
+                        (auth_email, mod_id, now),
+                    )
+                conn.execute(
                     """
                     INSERT INTO progress (user_email, completed_modules, quiz_answers, last_synced_at)
-                    VALUES (?, ?, ?, ?)
+                    VALUES (?, ?, '{}', ?)
                     ON CONFLICT(user_email) DO UPDATE SET
                         completed_modules = excluded.completed_modules,
                         last_synced_at = excluded.last_synced_at
                     """,
-                    (email, completed_modules, json.dumps({}), now),
+                    (auth_email, json.dumps(clean_mods), now),
                 )
 
-            # Upsert notes
-            if notes:
-                for n in notes:
-                    cursor.execute(
-                        """
-                        INSERT INTO notes (id, user_email, title, subject, content, pinned, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(id) DO UPDATE SET
-                            title = excluded.title,
-                            subject = excluded.subject,
-                            content = excluded.content,
-                            pinned = excluded.pinned,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            str(n.get("id")),
-                            email,
-                            n.get("title", "Untitled Note"),
-                            n.get("subject", "General"),
-                            n.get("content", ""),
-                            1 if n.get("pinned") else 0,
-                            n.get("createdAt", now),
-                            n.get("updatedAt", now),
-                        ),
-                    )
+        # Tombstone deletes (only for notes owned by authenticated user)
+        for nid in deleted_note_ids:
+            if isinstance(nid, str) and nid.strip():
+                conn.execute(
+                    "UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_email = ?",
+                    (now, now, nid.strip(), auth_email),
+                )
 
-            conn.commit()
+        # Upsert notes (refuse overwriting another user's note ID)
+        if isinstance(notes, list):
+            for n in notes[:500]:
+                if not isinstance(n, dict) or not n.get("id"):
+                    continue
+                nid = str(n["id"])[:120]
+                owner = conn.execute("SELECT user_email FROM notes WHERE id = ?", (nid,)).fetchone()
+                if owner and owner["user_email"] != auth_email:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO notes (id, user_email, title, subject, content, pinned, deleted_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        subject = excluded.subject,
+                        content = excluded.content,
+                        pinned = excluded.pinned,
+                        deleted_at = NULL,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        nid,
+                        auth_email,
+                        str(n.get("title", "Untitled Note"))[:240],
+                        str(n.get("subject", "General"))[:120],
+                        str(n.get("content", ""))[:50000],
+                        1 if n.get("pinned") else 0,
+                        str(n.get("createdAt") or now),
+                        str(n.get("updatedAt") or now),
+                    ),
+                )
 
-            return {
-                "success": True,
-                "message": "Student progress, quiz XP, and study notes successfully persisted to SQLite database.",
-                "syncedAt": now,
-            }
-
-    return {"error": "Invalid sync action specified."}
-
-
-@app.get("/users")
-def list_users():
-    """Lists registered accounts in the SQLite database."""
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, name, email, degree, career_path, streak_days, quiz_score, created_at FROM users")
-        users = [dict(r) for r in cursor.fetchall()]
-        return {"count": len(users), "users": users}
-
-
-# -----------------------------------------------------------------------------
-# OPTIONS A & B: AI ENDPOINTS (/chat, /quiz, /code, /studyplan)
-# -----------------------------------------------------------------------------
-@app.post("/chat")
-def chat(request: ChatRequest):
-    if not client:
-        return {"error": "Gemini API key is missing in the .env file."}
-
-    question = request.question.strip()
-    if not question:
-        return {"error": "Please enter a question."}
-
-    role_instruction = (
-        "You are Campus AI, an expert academic professor and private university study tutor."
-    )
-    if request.degreeId == "btech-cs" or (request.degree and "btech" in request.degree.lower()):
-        role_instruction += (
-            " Specialize in Computer Science & Engineering. Include code examples, Big-O complexities, "
-            "and system architecture principles."
-        )
-    elif request.degreeId == "mbbs" or (request.degree and "mbbs" in request.degree.lower()):
-        role_instruction += (
-            " Specialize in Clinical Medicine & Surgery. Include clinical pathophysiology, diagnostic algorithms, "
-            "and anatomical landmarks."
-        )
-    elif request.degreeId == "llb" or (request.degree and "law" in request.degree.lower()):
-        role_instruction += (
-            " Specialize in Law & Jurisprudence. Include statutory provisions, landmark cases, and the IRAC method."
-        )
-
-    full_prompt = (
-        f"{role_instruction}\n\n"
-        f"Student Program: {request.degree} ({request.career})\n"
-        f"Question: {question}\n\n"
-        f"Provide a structured, high-yield academic response with markdown headings and clear bullet points."
-    )
-
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=full_prompt,
-            config={"max_output_tokens": 1024},
-        )
         return {
-            "answer": response.text or "No answer received.",
-            "model": "gemini-3.5-flash-lite",
-            "degree": request.degree,
+            "success": True,
+            "message": "Progress and notes securely synced to database.",
+            "syncedAt": now,
         }
-    except Exception as e:
-        return {"error": f"AI request failed: {str(e)}"}
+
+
+# =============================================================================
+# AI CONVERSATION HISTORY & STUDY PLANS
+# =============================================================================
+@app.get("/api/conversations")
+def list_conversations(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM ai_conversations WHERE user_email = ? ORDER BY updated_at DESC LIMIT 50",
+            (claims["email"],),
+        ).fetchall()
+        return {"conversations": [dict(r) for r in rows]}
+
+
+@app.post("/api/conversations", status_code=status.HTTP_201_CREATED)
+def create_conversation(payload: ConversationCreateRequest, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    now = utc_now_iso()
+    cid = f"conv-{uuid.uuid4().hex[:12]}"
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO ai_conversations (id, user_email, degree_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (cid, claims["email"], payload.degreeId or "btech-cs", payload.title or "New Study Session", now, now),
+        )
+        row = conn.execute("SELECT * FROM ai_conversations WHERE id = ?", (cid,)).fetchone()
+        return {"conversation": dict(row)}
+
+
+@app.get("/api/conversations/{conversation_id}/messages")
+def get_conversation_messages(conversation_id: str, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        conv = conn.execute("SELECT * FROM ai_conversations WHERE id = ?", (conversation_id,)).fetchone()
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+        if conv["user_email"] != claims["email"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+        msgs = conn.execute(
+            "SELECT id, role, content, model, created_at FROM ai_messages WHERE conversation_id = ? ORDER BY created_at ASC",
+            (conversation_id,),
+        ).fetchall()
+        return {"conversation": dict(conv), "messages": [dict(m) for m in msgs]}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str, claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        conv = conn.execute("SELECT user_email FROM ai_conversations WHERE id = ?", (conversation_id,)).fetchone()
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+        if conv["user_email"] != claims["email"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+        conn.execute("DELETE FROM ai_conversations WHERE id = ?", (conversation_id,))
+        return {"success": True, "deletedId": conversation_id}
+
+
+@app.get("/api/study-plans")
+def list_study_plans(claims: Dict[str, Any] = Depends(require_auth_claims)):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM study_plans WHERE user_email = ? ORDER BY created_at DESC LIMIT 20",
+            (claims["email"],),
+        ).fetchall()
+        return {"studyPlans": [dict(r) for r in rows]}
+
+
+# =============================================================================
+# AI ENDPOINTS (RATE-LIMITED, VALIDATED, OPTIONAL HISTORY PERSISTENCE)
+# =============================================================================
+@app.post("/chat")
+@app.post("/api/chat")
+def chat(
+    payload: ChatRequest,
+    request: Request,
+    claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims),
+):
+    enforce_rate_limit(
+        request,
+        "ai-chat",
+        settings.RATE_LIMIT_AI_MAX,
+        settings.RATE_LIMIT_AI_WINDOW,
+        claims["email"] if claims else "",
+    )
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please enter a question.")
+
+    result = generate_chat_answer(
+        question=question,
+        degree=payload.degree or "Higher Education Degree",
+        degree_id=payload.degreeId or "btech-cs",
+        career=payload.career or "Academic Study",
+        discipline=payload.discipline,
+    )
+
+    if claims:
+        now = utc_now_iso()
+        with get_db() as conn:
+            conv_id = payload.conversationId
+            if conv_id:
+                conv = conn.execute("SELECT user_email FROM ai_conversations WHERE id = ?", (conv_id,)).fetchone()
+                if not conv or conv["user_email"] != claims["email"]:
+                    conv_id = None
+            if not conv_id:
+                conv_id = f"conv-{uuid.uuid4().hex[:12]}"
+                title = question[:70] + ("..." if len(question) > 70 else "")
+                conn.execute(
+                    "INSERT INTO ai_conversations (id, user_email, degree_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (conv_id, claims["email"], payload.degreeId or "btech-cs", title, now, now),
+                )
+            conn.execute(
+                "INSERT INTO ai_messages (id, conversation_id, user_email, role, content, model, created_at) VALUES (?, ?, ?, 'user', ?, NULL, ?)",
+                (f"msg-{uuid.uuid4().hex[:12]}", conv_id, claims["email"], question, now),
+            )
+            conn.execute(
+                "INSERT INTO ai_messages (id, conversation_id, user_email, role, content, model, created_at) VALUES (?, ?, ?, 'assistant', ?, ?, ?)",
+                (f"msg-{uuid.uuid4().hex[:12]}", conv_id, claims["email"], result["answer"], result["model"], now),
+            )
+            conn.execute("UPDATE ai_conversations SET updated_at = ? WHERE id = ?", (now, conv_id))
+            result["conversationId"] = conv_id
+
+    return result
 
 
 @app.post("/quiz")
-def generate_quiz(request: QuizRequest):
-    if not client:
-        return {"error": "Gemini API key is missing."}
-
-    prompt = f"""You are Campus AI, an expert university professor creating practice exam questions.
-Generate {request.count} high-yield multiple-choice questions for:
-Program: {request.degree} (ID: {request.degreeId})
-Topic: "{request.topic}"
-Difficulty: {request.difficulty}
-
-Return ONLY valid JSON matching this schema:
-{{
-  "topic": "{request.topic}",
-  "questions": [
-    {{
-      "question": "Question text here?",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correctIndex": 0,
-      "explanation": "Detailed academic reasoning here."
-    }}
-  ]
-}}"""
-
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={
-                "max_output_tokens": 1500,
-                "response_mime_type": "application/json",
-            },
-        )
-        return json.loads(response.text)
-    except Exception as e:
-        return {"error": f"Quiz generation failed: {str(e)}"}
+@app.post("/api/quiz")
+def quiz(
+    payload: QuizRequest,
+    request: Request,
+    claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims),
+):
+    enforce_rate_limit(
+        request,
+        "ai-quiz",
+        settings.RATE_LIMIT_AI_MAX,
+        settings.RATE_LIMIT_AI_WINDOW,
+        claims["email"] if claims else "",
+    )
+    return generate_quiz_questions(
+        topic=payload.topic.strip(),
+        degree=payload.degree or "Higher Education Degree",
+        degree_id=payload.degreeId or "btech-cs",
+        count=payload.count,
+        difficulty=payload.difficulty,
+    )
 
 
 @app.post("/code")
-def explain_code(request: CodeRequest):
-    if not client:
-        return {"error": "Gemini API key is missing."}
-
-    prompt = f"""You are Campus AI, an expert Senior Computer Science Professor and Code Reviewer.
-Analyze this {request.language} code snippet:
-
-```{request.language}
-{request.code.strip()}
-```
-Task: {request.action} (Action: explain, debug, optimize).
-Provide:
-1. Executive Logic Analysis
-2. Big-O Time & Space Complexity
-3. Bugs, Pitfalls & Optimization
-4. Production-Ready Refactored Code with types & comments
-5. Senior Professor's Engineering Insights"""
-
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={"max_output_tokens": 1500},
-        )
-        return {
-            "analysis": response.text or "No analysis received.",
-            "language": request.language,
-            "action": request.action,
-        }
-    except Exception as e:
-        return {"error": f"Code analysis failed: {str(e)}"}
+@app.post("/api/code")
+def code_review(
+    payload: CodeRequest,
+    request: Request,
+    claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims),
+):
+    enforce_rate_limit(
+        request,
+        "ai-code",
+        settings.RATE_LIMIT_AI_MAX,
+        settings.RATE_LIMIT_AI_WINDOW,
+        claims["email"] if claims else "",
+    )
+    return analyze_code_snippet(
+        code=payload.code,
+        language=payload.language,
+        context=payload.context or "",
+        action=payload.action,
+    )
 
 
 @app.post("/studyplan")
-def generate_study_plan(request: StudyPlanRequest):
-    if not client:
-        return {"error": "Gemini API key is missing."}
-
-    prompt = f"""You are Campus AI, an expert university academic advisor.
-Create a structured {request.days}-Day Study Timetable for a student in {request.degree}.
-Target: {request.hoursPerDay} hours per day. Focus: {request.focusTopic or 'Comprehensive syllabus mastery'}.
-
-Provide:
-1. Sprint Strategy
-2. Daily Breakdown (Morning, Afternoon, Evening) for all {request.days} days
-3. High-Retention Recall Checkpoints
-4. Exam Day Success Checklist"""
-
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={"max_output_tokens": 1500},
-        )
-        return {
-            "plan": response.text or "No plan received.",
-            "degree": request.degree,
-            "days": request.days,
-        }
-    except Exception as e:
-        return {"error": f"Study plan generation failed: {str(e)}"}
+@app.post("/api/studyplan")
+def study_plan(
+    payload: StudyPlanRequest,
+    request: Request,
+    claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims),
+):
+    enforce_rate_limit(
+        request,
+        "ai-plan",
+        settings.RATE_LIMIT_AI_MAX,
+        settings.RATE_LIMIT_AI_WINDOW,
+        claims["email"] if claims else "",
+    )
+    result = generate_study_plan_doc(
+        degree=payload.degree,
+        days=payload.days,
+        hours_per_day=payload.hoursPerDay,
+        focus_topic=payload.focusTopic or "",
+    )
+    if claims:
+        with get_db() as conn:
+            plan_id = f"plan-{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                """
+                INSERT INTO study_plans (id, user_email, degree, days, hours_per_day, focus_topic, plan_markdown, model, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    plan_id,
+                    claims["email"],
+                    payload.degree,
+                    payload.days,
+                    payload.hoursPerDay,
+                    payload.focusTopic or "",
+                    result["plan"],
+                    result["model"],
+                    utc_now_iso(),
+                ),
+            )
+            result["id"] = plan_id
+    return result

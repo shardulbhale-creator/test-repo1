@@ -3,6 +3,7 @@ import {
   exportUserDataJson,
   exportNotesMarkdown,
   pushCloudData,
+  signOutSession,
 } from "../../services/cloudSyncService";
 
 export default function TopRightProfileMenu({
@@ -44,10 +45,10 @@ export default function TopRightProfileMenu({
     }
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
     setIsOpen(false);
     if (window.confirm("Are you sure you want to sign out? Your notes and progress are backed up.")) {
-      localStorage.removeItem("campus-ai-token");
+      await signOutSession();
       const guestStudent = {
         name: "Guest Student",
         email: "guest@campus.edu",

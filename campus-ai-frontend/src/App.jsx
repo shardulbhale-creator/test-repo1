@@ -13,7 +13,7 @@ import MootCourtLab from "./components/labs/MootCourtLab";
 import FinanceLab from "./components/labs/FinanceLab";
 import PsychologyLab from "./components/labs/PsychologyLab";
 import AuthAccountModal from "./components/modals/AuthAccountModal";
-import { pushCloudData } from "./services/cloudSyncService";
+import { pushCloudData, getAuthHeaders } from "./services/cloudSyncService";
 import TopRightProfileMenu from "./components/navigation/TopRightProfileMenu";
 import FloatingAIAssistant from "./components/assistant/FloatingAIAssistant";
 import ToastContainer from "./components/common/ToastContainer";
@@ -193,14 +193,14 @@ function App() {
     setSyncStatus("synced");
   }
 
-  function triggerBackgroundSync(studentToSync = student, notesToSync = notes) {
+  function triggerBackgroundSync(studentToSync = student, notesToSync = notes, deletedNoteIds = []) {
     setSyncStatus("syncing");
-    pushCloudData(studentToSync.email, studentToSync, notesToSync)
+    pushCloudData(studentToSync.email, studentToSync, notesToSync, deletedNoteIds)
       .then((res) => {
         if (res && res.syncedAt) {
           setLastSyncedAt(res.syncedAt);
         }
-        setSyncStatus("synced");
+        setSyncStatus(res && res.cloud ? "synced" : "offline");
       })
       .catch(() => {
         setSyncStatus("offline");
@@ -568,7 +568,7 @@ function App() {
     if (!window.confirm("Delete this study note?")) return;
     const updated = notes.filter((item) => item.id !== noteId);
     saveNotes(updated);
-    triggerBackgroundSync(student, updated);
+    triggerBackgroundSync(student, updated, [noteId]);
   }
 
   const filteredNotes = notes
@@ -629,18 +629,14 @@ function App() {
       try {
         response = await fetch("/api/chat", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
       } catch {
         // Fallback to /chat endpoint
         response = await fetch("/chat", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
       }
