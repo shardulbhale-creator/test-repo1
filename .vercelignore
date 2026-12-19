@@ -1,0 +1,9 @@
+# Exclude local Python/FastAPI/Streamlit backend from Vercel frontend + Node API deployment
+campus-ai/
+campus-ai-frontend/cloudflared.exe
+campus-ai-frontend/start-tunnel.js
+.vscode/
+*.db
+*.db-wal
+*.db-shm
+.jwt_secret
