@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import "./MultiLangPlayground.css";
 import { getAuthHeaders } from "../../services/cloudSyncService";
+import { buildWebPreviewSrcDoc, insertSnippetIntoHtml } from "../../utils/webPreviewBuilder";
+import MediaInsertModal from "./MediaInsertModal";
 
 const LANGUAGES = [
   {
@@ -331,9 +333,15 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
   const [webHtml, setWebHtml] = useState(() => loadDraft("web-html", STARTER_WEB.html));
   const [webCss, setWebCss] = useState(() => loadDraft("web-css", STARTER_WEB.css));
   const [webJs, setWebJs] = useState(() => loadDraft("web-js", STARTER_WEB.js));
+  const [renderedWeb, setRenderedWeb] = useState(() => ({
+    html: loadDraft("web-html", STARTER_WEB.html),
+    css: loadDraft("web-css", STARTER_WEB.css),
+    js: loadDraft("web-js", STARTER_WEB.js),
+  }));
   const [previewKey, setPreviewKey] = useState(1);
   const [webConsoleLogs, setWebConsoleLogs] = useState([]);
   const [showWebConsole, setShowWebConsole] = useState(false);
+  const [isMediaOpen, setIsMediaOpen] = useState(false);
 
   // Non-web code drafts keyed by language
   const [codeDrafts, setCodeDrafts] = useState(() => ({
@@ -459,36 +467,35 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
 
   const lineCount = Math.max(1, currentCode.split("\n").length);
 
-  // Build sandboxed Web preview srcDoc (live HTML + CSS + JS + console capture)
-  const webSrcDoc = useMemo(() => {
-    const consoleBridge = `<script>
-(function(){
-  const send = (level, args) => {
-    try {
-      const text = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
-      parent.postMessage({ source: 'campus-web-preview', level, text }, '*');
-    } catch (e) {}
-  };
-  ['log','warn','error','info'].forEach(fn => {
-    const orig = console[fn];
-    console[fn] = (...args) => { send(fn, args); if (orig) orig.apply(console, args); };
-  });
-  window.addEventListener('error', e => send('error', [e.message]));
-})();
-</script>`;
-    const hasBody = /<body[^>]*>/i.test(webHtml);
-    if (hasBody) {
-      return webHtml
-        .replace(/<\/head>/i, `<style>${webCss}</style>${consoleBridge}</head>`)
-        .replace(/<\/body>/i, `<script>${webJs}</script></body>`);
-    }
-    return `<!DOCTYPE html><html><head><meta charset="utf-8" /><style>${webCss}</style>${consoleBridge}</head><body>${webHtml}<script>${webJs}</script></body></html>`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRunWeb ? webHtml : previewKey, autoRunWeb ? webCss : previewKey, autoRunWeb ? webJs : previewKey, previewKey]);
+  // Debounced live preview when Auto-Run Preview is enabled
+  useEffect(() => {
+    if (!autoRunWeb || languageId !== "web") return undefined;
+    const t = setTimeout(() => {
+      setRenderedWeb({ html: webHtml, css: webCss, js: webJs });
+    }, 280);
+    return () => clearTimeout(t);
+  }, [autoRunWeb, languageId, webHtml, webCss, webJs]);
+
+  // Build resilient sandboxed Web preview srcDoc
+  const webSrcDoc = useMemo(
+    () => buildWebPreviewSrcDoc(renderedWeb.html, renderedWeb.css, renderedWeb.js, "campus-web-preview"),
+    [renderedWeb]
+  );
+
+  function handleInsertMedia(snippet) {
+    const updatedHtml = insertSnippetIntoHtml(webHtml, snippet);
+    setWebHtml(updatedHtml);
+    setWebTab("html");
+    setWebConsoleLogs([]);
+    setRenderedWeb({ html: updatedHtml, css: webCss, js: webJs });
+    setPreviewKey((k) => k + 1);
+    if (onAwardXp) onAwardXp(5);
+  }
 
   async function handleRunCode() {
     if (languageId === "web") {
       setWebConsoleLogs([]);
+      setRenderedWeb({ html: webHtml, css: webCss, js: webJs });
       setPreviewKey((k) => k + 1);
       if (onAwardXp) onAwardXp(5);
       return;
@@ -564,6 +571,7 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
       setWebHtml(STARTER_WEB.html);
       setWebCss(STARTER_WEB.css);
       setWebJs(STARTER_WEB.js);
+      setRenderedWeb({ html: STARTER_WEB.html, css: STARTER_WEB.css, js: STARTER_WEB.js });
       setWebConsoleLogs([]);
       setPreviewKey((k) => k + 1);
     } else {
@@ -804,6 +812,14 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
                   <span className="tab-badge yellow">JS</span>
                   <span>JAVASCRIPT</span>
                 </button>
+                <button
+                  type="button"
+                  className="mlp-media-btn"
+                  onClick={() => setIsMediaOpen(true)}
+                  title="Insert image URL, upload local photo, or embed Video / YouTube link"
+                >
+                  🖼️ + Image / Video
+                </button>
               </>
             ) : (
               <div className="mlp-single-file-row">
@@ -911,7 +927,8 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
                 key={autoRunWeb ? "live" : previewKey}
                 title="Live Web Preview"
                 srcDoc={webSrcDoc}
-                sandbox="allow-scripts"
+                sandbox="allow-scripts allow-forms allow-popups allow-presentation"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                 className="mlp-preview-iframe"
               />
               <div className="mlp-web-console-bar">
@@ -1050,6 +1067,12 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
           )}
         </section>
       </div>
+
+      <MediaInsertModal
+        isOpen={isMediaOpen}
+        onClose={() => setIsMediaOpen(false)}
+        onInsert={handleInsertMedia}
+      />
     </div>
   );
 }

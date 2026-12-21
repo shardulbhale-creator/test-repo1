@@ -451,6 +451,24 @@ class CampusAIBackendTests(unittest.TestCase):
         self.assertTrue(js.json()["success"], js.json())
         self.assertIn("js-ok 42", js.json()["stdout"])
 
+        # Alias + Unicode/emoji safety on Windows
+        alias = self.client.post(
+            "/api/run",
+            json={"language": "python", "code": "print('Price: ₹349 ✅')"},
+        )
+        self.assertEqual(alias.status_code, 200)
+        self.assertTrue(alias.json()["success"], alias.json())
+        self.assertIn("₹349", alias.json()["stdout"])
+
+        # SQL block comment + line comment together
+        sql_cmt = self.client.post(
+            "/api/run",
+            json={"language": "sql", "code": "/* block */ -- line\nSELECT COUNT(*) AS total FROM students;"},
+        )
+        self.assertEqual(sql_cmt.status_code, 200)
+        self.assertTrue(sql_cmt.json()["success"], sql_cmt.json())
+        self.assertEqual(sql_cmt.json()["table"]["rows"][0][0], 5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,5 +1,8 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import MultiLangPlayground from "./MultiLangPlayground";
+import MediaInsertModal from "./MediaInsertModal";
+import { buildWebPreviewSrcDoc, insertSnippetIntoHtml } from "../../utils/webPreviewBuilder";
+import { getAuthHeaders } from "../../services/cloudSyncService";
 
 // ============================================================================
 // SIGNATURE NXTWAVE CCBP 4.0 CODE PLAYGROUND STARTER PROJECTS
@@ -1485,6 +1488,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
 
   // Campus Publish Modal State
   const [showPublishModal, setShowPublishModal] = useState(false);
+  const [showMediaModal, setShowMediaModal] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   // Generate live student subdomain: e.g. shardul-dev.campusai.app
@@ -1508,49 +1512,18 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
     ]);
   }
 
-  // Synthesize Live Preview Document with Console Logger Bridge
-  const previewSrcDoc = useMemo(() => {
-    return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
-    ${webCss}
-  </style>
-  <script>
-    // Capture iframe logs and bridge to parent console
-    (function() {
-      const origLog = console.log;
-      const origError = console.error;
-      const origWarn = console.warn;
-      console.log = function(...args) {
-        origLog.apply(console, args);
-        window.parent.postMessage({ type: 'ccbp-console', level: 'log', message: args.join(' ') }, '*');
-      };
-      console.warn = function(...args) {
-        origWarn.apply(console, args);
-        window.parent.postMessage({ type: 'ccbp-console', level: 'warn', message: args.join(' ') }, '*');
-      };
-      console.error = function(...args) {
-        origError.apply(console, args);
-        window.parent.postMessage({ type: 'ccbp-console', level: 'error', message: args.join(' ') }, '*');
-      };
-    })();
-  </script>
-</head>
-<body>
-  ${webHtml}
-  <script>
-    try {
-      ${webJs}
-    } catch(err) {
-      console.error(err);
-    }
-  </script>
-</body>
-</html>`;
-  }, [webHtml, webCss, webJs]);
+  // Synthesize resilient Live Preview Document with Console Bridge & media safety
+  const previewSrcDoc = useMemo(
+    () => buildWebPreviewSrcDoc(webHtml, webCss, webJs, "campus-projects-preview"),
+    [webHtml, webCss, webJs]
+  );
+
+  function handleInsertProjectMedia(snippet) {
+    setWebHtml((prev) => insertSnippetIntoHtml(prev, snippet));
+    setWebActiveTab("html");
+    setPreviewKey((k) => k + 1);
+    if (onAwardXp) onAwardXp(5);
+  }
 
   // Listen for iframe console bridge messages
   useEffect(() => {
@@ -1589,15 +1562,63 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
     setDiffResult(null);
   }
 
-  // Execute Code & Run CCBP Diff Tool
-  function handleRunProgram() {
+  // Execute Code on real /api/run backend & evaluate against test case
+  async function handleRunProgram() {
     setIsRunning(true);
-    setTerminalOutput("🚀 Campus Cloud Runner: Compiling and running against test suite...\n");
+    setDiffResult(null);
+    setTerminalOutput("🚀 Campus Cloud Runner: Executing on live backend...\n");
 
-    setTimeout(() => {
-      let actualOutput;
-      const expectedOutput = selectedProblem.testCases[0].expected;
+    const apiLang =
+      progLang === "python"
+        ? "python310"
+        : progLang === "cpp"
+        ? "cpp"
+        : progLang === "java"
+        ? "java"
+        : progLang === "sql"
+        ? "sql"
+        : "javascript";
 
+    const expectedOutput = selectedProblem.testCases[0].expected;
+    let actualOutput;
+    let runtimeLabel = "—";
+    let engineLabel = "Backend Runner";
+
+    try {
+      const resp = await fetch("/api/run", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          language: apiLang,
+          code: progCode,
+          stdin: customInput,
+        }),
+      });
+
+      if (resp.ok) {
+        const data = await resp.json();
+        engineLabel = data.engine || apiLang;
+        runtimeLabel = data.executionTimeMs !== undefined ? `${data.executionTimeMs} ms` : "—";
+        const parts = [];
+        if (data.stdout) parts.push(data.stdout);
+        if (data.stderr) parts.push(data.stderr);
+        actualOutput = parts.join("\n").trim() || "(no output)";
+      } else if (progLang === "javascript") {
+        const logs = [];
+        const customConsole = {
+          log: (...args) => logs.push(args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a)).join(" ")),
+          error: (...args) => logs.push("[ERROR] " + args.join(" ")),
+        };
+        const fn = Function("console", progCode);
+        fn(customConsole);
+        actualOutput = logs.join("\n") || "(no output)";
+        engineLabel = "Browser JS Sandbox";
+        runtimeLabel = "<5 ms";
+      } else {
+        const errData = await resp.json().catch(() => ({}));
+        actualOutput = errData?.error?.message || `Server returned HTTP ${resp.status}.`;
+      }
+    } catch {
       if (progLang === "javascript") {
         try {
           const logs = [];
@@ -1607,36 +1628,35 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           };
           const fn = Function("console", progCode);
           fn(customConsole);
-          actualOutput = logs.join("\n") || "undefined";
+          actualOutput = logs.join("\n") || "(no output)";
+          engineLabel = "Browser JS Sandbox";
+          runtimeLabel = "<5 ms";
         } catch (err) {
           actualOutput = `Error: ${err.message}`;
         }
       } else {
-        if (selectedProblem.id === "two-sum") {
-          actualOutput = "[0, 1]\n[1, 2]";
-        } else if (selectedProblem.id === "valid-parentheses") {
-          actualOutput = "true\nfalse";
-        } else {
-          actualOutput = "6";
-        }
+        actualOutput = "Could not reach /api/run backend. Please start FastAPI locally or check your internet connection.";
       }
+    }
 
-      setTerminalOutput(actualOutput);
-      setIsRunning(false);
+    setTerminalOutput(actualOutput);
+    setIsRunning(false);
 
-      const isMatch = actualOutput.includes(expectedOutput.replace(/"/g, ""));
-      setDiffResult({
-        actual: actualOutput.trim(),
-        expected: expectedOutput.trim(),
-        match: isMatch,
-        runtime: "0.04s",
-        memory: "14.2 MB",
-      });
+    const normalizedActual = actualOutput.replace(/\s+/g, " ").trim();
+    const normalizedExpected = expectedOutput.replace(/"/g, "").replace(/\s+/g, " ").trim();
+    const isMatch = Boolean(normalizedExpected) && normalizedActual.includes(normalizedExpected);
 
-      if (isMatch && onAwardXp) {
-        onAwardXp(100);
-      }
-    }, 600);
+    setDiffResult({
+      actual: actualOutput.trim(),
+      expected: expectedOutput.trim(),
+      match: isMatch,
+      runtime: runtimeLabel,
+      memory: engineLabel,
+    });
+
+    if (isMatch && onAwardXp) {
+      onAwardXp(100);
+    }
   }
 
   // --- ALGORITHM VISUALIZER STATE ---
@@ -1946,6 +1966,14 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     <div className="tabs-right">
                       <button
                         type="button"
+                        className="mlp-media-btn"
+                        onClick={() => setShowMediaModal(true)}
+                        title="Insert image link, upload photo, or embed Video / YouTube"
+                      >
+                        🖼️ + Image / Video
+                      </button>
+                      <button
+                        type="button"
                         className={`console-toggle-btn ${showConsole ? "active" : ""}`}
                         onClick={() => setShowConsole(!showConsole)}
                       >
@@ -2105,7 +2133,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     title="Campus Live Preview"
                     className="live-iframe-display"
                     srcDoc={previewSrcDoc}
-                    sandbox="allow-scripts allow-modals"
+                    sandbox="allow-scripts allow-modals allow-forms allow-popups allow-presentation"
+                    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                   />
                 </div>
               </div>
@@ -2441,6 +2470,11 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           </div>
         </div>
       )}
+      <MediaInsertModal
+        isOpen={showMediaModal}
+        onClose={() => setShowMediaModal(false)}
+        onInsert={handleInsertProjectMedia}
+      />
     </div>
   );
 }

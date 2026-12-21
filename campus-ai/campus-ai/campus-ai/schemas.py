@@ -168,7 +168,22 @@ class CodeRequest(BaseModel):
 
 
 class CodeRunRequest(BaseModel):
-    language: Literal["python310", "python39-ml", "javascript", "sql", "cpp", "c"]
+    language: Literal[
+        "python310",
+        "python39-ml",
+        "javascript",
+        "sql",
+        "cpp",
+        "c",
+        "java",
+        "python",
+        "py",
+        "js",
+        "node",
+        "c++",
+        "gcc",
+        "sqlite",
+    ]
     code: str = Field(..., min_length=1, max_length=25000)
     stdin: Optional[str] = Field(default="", max_length=4000)
 

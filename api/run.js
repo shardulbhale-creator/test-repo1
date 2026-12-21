@@ -15,7 +15,32 @@ const COMPILER_MAP = {
   "python39-ml": { compiler: "cpython-3.9.25", label: "Python 3.9 (ML)" },
   cpp: { compiler: "gcc-head", options: "warning,gnu++17", label: "C++ (g++)" },
   c: { compiler: "gcc-head-c", options: "warning,c11", label: "C (gcc)" },
+  java: { compiler: "openjdk-jdk-22+36", label: "Java (JDK 22)" },
 };
+
+const LANGUAGE_ALIASES = {
+  python: "python310",
+  py: "python310",
+  python3: "python310",
+  "python3.10": "python310",
+  "python3.9": "python39-ml",
+  ml: "python39-ml",
+  js: "javascript",
+  node: "javascript",
+  nodejs: "javascript",
+  "c++": "cpp",
+  "g++": "cpp",
+  gcc: "c",
+  "c(gcc)": "c",
+  "c(gcl)": "c",
+  sqlite: "sql",
+  sqlite3: "sql",
+};
+
+function normalizeLanguage(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  return LANGUAGE_ALIASES[key] || key;
+}
 
 function truncate(s) {
   const str = String(s || "");
@@ -117,6 +142,12 @@ def split_sql(src):
             while i < n and src[i] != "\\n":
                 i += 1
             continue
+        if not s_q and not d_q and ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
         if ch == "'" and not d_q:
             s_q = not s_q
         elif ch == '"' and not s_q:
@@ -157,53 +188,73 @@ print("__SQL_RESULT__" + json.dumps({"success": ok, "messages": messages, "table
 }
 
 async function callWandbox(compiler, code, stdinData, options) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18_000);
   const started = Date.now();
-  try {
-    const body = { compiler, code, stdin: stdinData || "", save: false };
-    if (options) body.options = options;
-    const resp = await fetch(WANDBOX_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify(body),
-    });
-    clearTimeout(timer);
-    const elapsed = Date.now() - started;
-    if (!resp.ok) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const body = { compiler, code, stdin: stdinData || "", save: false };
+      if (options) body.options = options;
+      const resp = await fetch(WANDBOX_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify(body),
+      });
+      clearTimeout(timer);
+      if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      const elapsed = Date.now() - started;
+      if (!resp.ok) {
+        return {
+          success: false,
+          engine: `Wandbox (${compiler})`,
+          stdout: "",
+          stderr: `Cloud compiler returned HTTP ${resp.status}. Please retry in a moment.`,
+          exitCode: 1,
+          executionTimeMs: elapsed,
+        };
+      }
+      const data = await resp.json();
+      const stdout = truncate(data.program_output || "");
+      const compilerErr = String(data.compiler_error || "").trim();
+      const progErr = String(data.program_error || "").trim();
+      const exitCode = /^\d+$/.test(String(data.status)) ? Number(data.status) : 1;
+      const success = exitCode === 0;
+      const stderrParts = [];
+      if (compilerErr) {
+        stderrParts.push(success ? `[Compiler Warning]\n${compilerErr}` : compilerErr);
+      }
+      if (progErr) stderrParts.push(progErr);
       return {
-        success: false,
-        engine: `Wandbox (${compiler})`,
-        stdout: "",
-        stderr: `Cloud compiler returned HTTP ${resp.status}. Please retry in a moment.`,
-        exitCode: 1,
+        success,
+        engine: `Wandbox Cloud (${compiler})`,
+        stdout,
+        stderr: truncate(stderrParts.join("\n")),
+        warnings: success && compilerErr ? truncate(compilerErr) : "",
+        exitCode,
         executionTimeMs: elapsed,
       };
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
     }
-    const data = await resp.json();
-    const stdout = truncate(data.program_output || "");
-    const stderr = truncate([data.compiler_error, data.program_error].filter(Boolean).join("\n").trim());
-    const exitCode = /^\d+$/.test(String(data.status)) ? Number(data.status) : 1;
-    return {
-      success: exitCode === 0,
-      engine: `Wandbox Cloud (${compiler})`,
-      stdout,
-      stderr,
-      exitCode,
-      executionTimeMs: elapsed,
-    };
-  } catch (err) {
-    clearTimeout(timer);
-    return {
-      success: false,
-      engine: `Wandbox (${compiler})`,
-      stdout: "",
-      stderr: `Compiler unreachable: ${err?.message || "timeout"}.`,
-      exitCode: 1,
-      executionTimeMs: Date.now() - started,
-    };
   }
+  return {
+    success: false,
+    engine: `Wandbox (${compiler})`,
+    stdout: "",
+    stderr: `Compiler unreachable: ${lastError?.message || "timeout"}.`,
+    exitCode: 1,
+    executionTimeMs: Date.now() - started,
+  };
 }
 
 export default async function handler(req, res) {
@@ -212,7 +263,7 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     return res.status(200).json({
       status: "online",
-      supportedLanguages: ["web", "python310", "python39-ml", "javascript", "sql", "cpp", "c"],
+      supportedLanguages: ["web", "python310", "python39-ml", "javascript", "sql", "cpp", "c", "java"],
     });
   }
   if (req.method !== "POST") {
@@ -222,7 +273,7 @@ export default async function handler(req, res) {
 
   try {
     const { language, code, stdin = "" } = req.body || {};
-    const lang = String(language || "").trim().toLowerCase();
+    const lang = normalizeLanguage(language);
 
     if (!code || typeof code !== "string") {
       return sendError(res, 400, "BAD_REQUEST", "Source code is required.");
@@ -278,7 +329,11 @@ export default async function handler(req, res) {
       return sendError(res, 400, "UNSUPPORTED_LANGUAGE", `Unsupported language: ${lang}`);
     }
 
-    const result = await callWandbox(meta.compiler, code, String(stdin), meta.options);
+    const execCode =
+      lang === "java"
+        ? code.replace(/\bpublic\s+class\s+([A-Za-z_]\w*)/g, "class $1")
+        : code;
+    const result = await callWandbox(meta.compiler, execCode, String(stdin), meta.options);
     if (
       lang === "python39-ml" &&
       !result.success &&

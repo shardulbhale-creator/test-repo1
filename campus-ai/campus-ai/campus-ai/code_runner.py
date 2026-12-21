@@ -11,6 +11,7 @@ Supports:
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -32,7 +33,32 @@ SUPPORTED_LANGUAGES = {
     "sql": {"label": "SQL (SQLite)", "wandbox_compiler": None},
     "cpp": {"label": "C++ (g++)", "wandbox_compiler": "gcc-head"},
     "c": {"label": "C (gcc)", "wandbox_compiler": "gcc-head-c"},
+    "java": {"label": "Java (JDK 22)", "wandbox_compiler": "openjdk-jdk-22+36"},
 }
+
+LANGUAGE_ALIASES = {
+    "python": "python310",
+    "py": "python310",
+    "python3": "python310",
+    "python3.10": "python310",
+    "python3.9": "python39-ml",
+    "ml": "python39-ml",
+    "js": "javascript",
+    "node": "javascript",
+    "nodejs": "javascript",
+    "c++": "cpp",
+    "g++": "cpp",
+    "gcc": "c",
+    "c(gcc)": "c",
+    "c(gcl)": "c",
+    "sqlite": "sql",
+    "sqlite3": "sql",
+}
+
+
+def normalize_language(language: str) -> str:
+    raw = (language or "").strip().lower()
+    return LANGUAGE_ALIASES.get(raw, raw)
 
 
 def _truncate(text: str) -> str:
@@ -100,7 +126,7 @@ def _seed_sql_db(conn: sqlite3.Connection) -> None:
 
 
 def _split_sql_statements(sql: str) -> List[str]:
-    """Split SQL script cleanly while respecting quoted strings and comments."""
+    """Split SQL script cleanly while respecting quoted strings and -- / /* */ comments."""
     statements: List[str] = []
     buf: List[str] = []
     in_single = False
@@ -113,6 +139,12 @@ def _split_sql_statements(sql: str) -> List[str]:
         if not in_single and not in_double and ch == "-" and nxt == "-":
             while i < n and sql[i] != "\n":
                 i += 1
+            continue
+        if not in_single and not in_double and ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i += 2
             continue
         if ch == "'" and not in_double:
             in_single = not in_single
@@ -208,6 +240,8 @@ def _run_subprocess(cmd: List[str], cwd: str, stdin_data: str = "", timeout: flo
             input=stdin_data,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             cwd=cwd,
             env=env,
@@ -245,6 +279,11 @@ def _run_via_wandbox(language: str, code: str, stdin_data: str = "") -> Dict[str
             "executionTimeMs": 0,
         }
 
+    if language == "java":
+        # Wandbox compiles Java sources as prog.java; remove `public` class modifier so
+        # `public class Main` / `public class Solution` compile cleanly without errors.
+        code = re.sub(r"\bpublic\s+class\s+([A-Za-z_]\w*)", r"class \1", code)
+
     payload: Dict[str, Any] = {
         "compiler": compiler,
         "code": code,
@@ -257,10 +296,33 @@ def _run_via_wandbox(language: str, code: str, stdin_data: str = "") -> Dict[str
         payload["options"] = "warning,c11"
 
     started = time.perf_counter()
+    last_err: Optional[Exception] = None
+    resp = None
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(WANDBOX_URL, json=payload)
+            if resp.status_code in (502, 503, 504) and attempt == 0:
+                time.sleep(0.5)
+                continue
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    if resp is None:
+        return {
+            "success": False,
+            "language": language,
+            "engine": "Wandbox Cloud Compiler",
+            "stdout": "",
+            "stderr": f"Could not reach cloud compiler ({last_err}). Install gcc/g++ locally or check internet connection.",
+            "exitCode": 1,
+            "executionTimeMs": elapsed_ms,
+        }
     try:
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.post(WANDBOX_URL, json=payload)
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
         if resp.status_code != 200:
             return {
                 "success": False,
@@ -273,33 +335,40 @@ def _run_via_wandbox(language: str, code: str, stdin_data: str = "") -> Dict[str
             }
         data = resp.json()
         stdout = _truncate(data.get("program_output") or "")
-        stderr_parts = [data.get("compiler_error") or "", data.get("program_error") or ""]
-        stderr = _truncate("\n".join(p.strip() for p in stderr_parts if p.strip()))
+        compiler_err = (data.get("compiler_error") or "").strip()
+        prog_err = (data.get("program_error") or "").strip()
         status_code = int(data.get("status", "1")) if str(data.get("status", "1")).isdigit() else 1
+        success = status_code == 0
+        stderr_parts: List[str] = []
+        if compiler_err:
+            stderr_parts.append(f"[Compiler Warning]\n{compiler_err}" if success else compiler_err)
+        if prog_err:
+            stderr_parts.append(prog_err)
+        stderr = _truncate("\n".join(stderr_parts))
         return {
-            "success": status_code == 0 and not (data.get("compiler_error") and status_code != 0),
+            "success": success,
             "language": language,
             "engine": f"Wandbox Cloud ({compiler})",
             "stdout": stdout,
             "stderr": stderr,
+            "warnings": _truncate(compiler_err) if (success and compiler_err) else "",
             "exitCode": status_code,
             "executionTimeMs": elapsed_ms,
         }
     except Exception as exc:
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
         return {
             "success": False,
             "language": language,
             "engine": "Wandbox Cloud Compiler",
             "stdout": "",
-            "stderr": f"Could not reach cloud compiler ({exc}). Install gcc/g++ locally or check internet connection.",
+            "stderr": f"Unexpected compiler response ({exc}).",
             "exitCode": 1,
             "executionTimeMs": elapsed_ms,
         }
 
 
 def execute_code(language: str, code: str, stdin_data: str = "") -> Dict[str, Any]:
-    lang = (language or "").strip().lower()
+    lang = normalize_language(language)
     if lang not in SUPPORTED_LANGUAGES:
         return {
             "success": False,
