@@ -10,9 +10,9 @@ const CCBP_PROJECTS = [
     id: "food-munch",
     title: "🍔 Food Munch (Responsive Website)",
     category: "Responsive Web Development",
-    difficulty: "Core CCBP Project",
+    difficulty: "Core Campus Project",
     description:
-      "The flagship CCBP responsive food delivery website. Features responsive navigation, hero banner, Why Choose Us, Explore Menu cards, Delivery & Payment section, and interactive cart.",
+      "The flagship Campus responsive food delivery website. Features responsive navigation, hero banner, Why Choose Us, Explore Menu cards, Delivery & Payment section, and interactive cart.",
     html: `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -145,7 +145,7 @@ const CCBP_PROJECTS = [
 
   <footer class="footer">
     <div class="footer-content">
-      <p>🍔 <strong>Food Munch</strong> · Built on NxtWave CCBP Code Playground</p>
+      <p>🍔 <strong>Food Munch</strong> · Built on Campus Code Playground</p>
       <p class="copyright">© 2026 Food Munch Inc. All rights reserved.</p>
     </div>
   </footer>
@@ -508,7 +508,7 @@ function addToCart(itemName) {
 }
 
 function orderNow() {
-  console.log("🚀 Redirecting to CCBP Checkout. Cart items count:", cartCount);
+  console.log("🚀 Redirecting to Campus Checkout. Cart items count:", cartCount);
   showToast("Opening Checkout for " + cartCount + " delicious dishes...");
 }
 
@@ -529,21 +529,21 @@ function showToast(msg) {
   setTimeout(() => toast.remove(), 2600);
 }
 
-console.log("🍔 Food Munch Responsive Web App Initialized on CCBP Code Playground.");`,
+console.log("🍔 Food Munch Responsive Web App Initialized on Campus Code Playground.");`,
   },
   {
     id: "todos",
     title: "📝 Todos Application (LocalStorage & DOM)",
     category: "Dynamic Web Applications",
-    difficulty: "Core CCBP Project",
+    difficulty: "Core Campus Project",
     description:
-      "The signature CCBP Todos application. Demonstrates dynamic DOM manipulation, checkbox strikethrough, delete item with trash icon, and persistent task count.",
+      "The signature Campus Todos application. Demonstrates dynamic DOM manipulation, checkbox strikethrough, delete item with trash icon, and persistent task count.",
     html: `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CCBP Todos Application</title>
+  <title>Campus Todos Application</title>
 </head>
 <body>
   <div class="todos-bg-container">
@@ -769,7 +769,7 @@ body {
 .clear-button:hover { color: #f87171; border-color: #ef4444; }`,
     js: `// CCBP Todos Logic
 let todoList = [
-  { text: "Complete CCBP Responsive Web Design Module", isChecked: true },
+  { text: "Complete Campus Responsive Web Design Module", isChecked: true },
   { text: "Solve 2 DSA LeetCode Problems in Python", isChecked: false },
   { text: "Review SQL Self-Join Query Concepts", isChecked: false }
 ];
@@ -841,7 +841,7 @@ inputEl.addEventListener("keypress", (e) => {
 });
 
 function saveTodos() {
-  console.log("💾 CCBP LocalStorage Sync: Saved", todoList.length, "tasks.");
+  console.log("💾 Campus LocalStorage Sync: Saved", todoList.length, "tasks.");
   alert("✓ Todos saved to LocalStorage successfully!");
 }
 
@@ -857,15 +857,15 @@ renderTodos();`,
     id: "wikipedia",
     title: "🔍 Wikipedia Search Application (AJAX & API)",
     category: "Asynchronous JavaScript",
-    difficulty: "Core CCBP Project",
+    difficulty: "Core Campus Project",
     description:
-      "Signature CCBP asynchronous API application. Fetches topic articles with animated loading spinner and renders live links and snippet excerpts dynamically.",
+      "Signature Campus asynchronous API application. Fetches topic articles with animated loading spinner and renders live links and snippet excerpts dynamically.",
     html: `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CCBP Wikipedia Search</title>
+  <title>Campus Wikipedia Search</title>
 </head>
 <body>
   <div class="wiki-search-container">
@@ -1082,15 +1082,15 @@ renderResults(PRELOADED_KNOWLEDGE);`,
     id: "speed-typing",
     title: "⏱️ Speed Typing Test (Timer & Event Loop)",
     category: "DOM & Timers",
-    difficulty: "Core CCBP Project",
+    difficulty: "Core Campus Project",
     description:
-      "Signature CCBP Speed Typing Test. Features real-time second counter, randomized quotes, typing validation, and performance score.",
+      "Signature Campus Speed Typing Test. Features real-time second counter, randomized quotes, typing validation, and performance score.",
     html: `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CCBP Speed Typing Test</title>
+  <title>Campus Speed Typing Test</title>
 </head>
 <body>
   <div class="typing-container">
@@ -1296,7 +1296,7 @@ startTimer();`,
     title: "🔢 Interactive Click Counter",
     category: "Foundation DOM",
     difficulty: "Starter Project",
-    description: "Classic CCBP state management with increment, decrement, reset, and dynamic number color changes.",
+    description: "Classic Campus state management with increment, decrement, reset, and dynamic number color changes.",
     html: `<!DOCTYPE html>
 <html>
 <head>
@@ -1479,22 +1479,22 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
   const [previewKey, setPreviewKey] = useState(0);
   const [showConsole, setShowConsole] = useState(false);
   const [consoleLogs, setConsoleLogs] = useState([
-    { type: "log", text: "CCBP Virtual Browser Sandbox initialized." },
+    { type: "log", text: "Campus Virtual Browser Sandbox initialized." },
     { type: "log", text: "DOM tree loaded & styles applied." },
   ]);
 
-  // CCBP Publish Modal State
+  // Campus Publish Modal State
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  // Generate live student subdomain: e.g. shardul-dev.ccbp.tech
+  // Generate live student subdomain: e.g. shardul-dev.campusai.app
   const publishedSubdomain = useMemo(() => {
     const rawName = student?.name || "student";
     const cleanName = rawName.toLowerCase().replace(/[^a-z0-9]/g, "");
-    return `${cleanName || "campus"}-dev.ccbp.tech`;
+    return `${cleanName || "campus"}-dev.campusai.app`;
   }, [student?.name]);
 
-  // Handle switching CCBP project template
+  // Handle switching Campus project template
   function handleSelectProject(proj) {
     setActiveProject(proj);
     setProjectTitle(proj.title);
@@ -1503,7 +1503,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
     setWebJs(proj.js);
     setPreviewKey((k) => k + 1);
     setConsoleLogs([
-      { type: "log", text: `Loaded CCBP template: ${proj.title}` },
+      { type: "log", text: `Loaded Campus template: ${proj.title}` },
       { type: "log", text: "Ready to test with Device Inspector." },
     ]);
   }
@@ -1592,7 +1592,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
   // Execute Code & Run CCBP Diff Tool
   function handleRunProgram() {
     setIsRunning(true);
-    setTerminalOutput("🚀 CCBP Cloud Runner: Compiling and running against test suite...\n");
+    setTerminalOutput("🚀 Campus Cloud Runner: Compiling and running against test suite...\n");
 
     setTimeout(() => {
       let actualOutput;
@@ -1711,8 +1711,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           <div className="ccbp-brand-badge">
             <span className="ccbp-logo-icon">⚡</span>
             <div className="ccbp-brand-text">
-              <span className="ccbp-tag">NxtWave CCBP 4.0</span>
-              <span className="ccbp-subtag">CODE PLAYGROUND</span>
+              <span className="ccbp-tag">Code Playground</span>
             </div>
           </div>
 
@@ -1758,7 +1757,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
             className={`ccbp-mode-btn ${playgroundMode === "web" ? "active" : ""}`}
             onClick={() => setPlaygroundMode("web")}
           >
-            🌐 CCBP Projects
+            🌐 Campus Projects
           </button>
           <button
             type="button"
@@ -1786,7 +1785,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                   type="button"
                   className="ccbp-publish-btn"
                   onClick={() => setShowPublishModal(true)}
-                  title="Publish your website to ccbp.tech live URL"
+                  title="Publish your website to campusai.app live URL"
                 >
                   🚀 Publish
                 </button>
@@ -1808,8 +1807,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
               onClick={() => {
                 if (onSaveNote) {
                   onSaveNote(
-                    `CCBP Project: ${projectTitle}`,
-                    `### 💻 CCBP Code Playground: ${projectTitle}\n\n**Published Subdomain**: \`https://${publishedSubdomain}\`\n\n#### HTML:\n\`\`\`html\n${webHtml}\n\`\`\`\n\n#### CSS:\n\`\`\`css\n${webCss}\n\`\`\`\n\n#### JavaScript:\n\`\`\`js\n${webJs}\n\`\`\``,
+                    `Campus Project: ${projectTitle}`,
+                    `### 💻 Campus Code Playground: ${projectTitle}\n\n**Published Subdomain**: \`https://${publishedSubdomain}\`\n\n#### HTML:\n\`\`\`html\n${webHtml}\n\`\`\`\n\n#### CSS:\n\`\`\`css\n${webCss}\n\`\`\`\n\n#### JavaScript:\n\`\`\`js\n${webJs}\n\`\`\``,
                     "Engineering & AI"
                   );
                 }
@@ -1845,7 +1844,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           <div className="ccbp-subbar">
             {/* Project Picker Chips */}
             <div className="ccbp-chips-group">
-              <span className="subbar-label">CCBP Projects:</span>
+              <span className="subbar-label">Campus Projects:</span>
               {CCBP_PROJECTS.map((proj) => (
                 <button
                   key={proj.id}
@@ -2039,7 +2038,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
               {showConsole && (
                 <div className="ccbp-console-drawer">
                   <div className="console-drawer-header">
-                    <span>📟 CCBP BROWSER CONSOLE</span>
+                    <span>📟 CAMPUS BROWSER CONSOLE</span>
                     <button
                       type="button"
                       className="console-clear-btn"
@@ -2103,7 +2102,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                 <div className="device-frame">
                   <iframe
                     key={previewKey}
-                    title="CCBP Live Preview"
+                    title="Campus Live Preview"
                     className="live-iframe-display"
                     srcDoc={previewSrcDoc}
                     sandbox="allow-scripts allow-modals"
@@ -2272,7 +2271,7 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     <span className="dot yellow" />
                     <span className="dot green" />
                   </div>
-                  <span className="terminal-title">CCBP CONSOLE OUTPUT · stdout</span>
+                  <span className="terminal-title">CAMPUS CONSOLE OUTPUT · stdout</span>
                   <button
                     type="button"
                     className="terminal-clear"
@@ -2372,8 +2371,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           <div className="ccbp-publish-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-top">
               <div className="modal-icon">🚀</div>
-              <h2>Publish Your CCBP Website</h2>
-              <p>Your web application is deployed live on CCBP Global Edge CDN.</p>
+              <h2>Publish Your Campus Website</h2>
+              <p>Your web application is deployed live on Campus Global Edge CDN.</p>
               <button
                 type="button"
                 className="modal-close-btn"
