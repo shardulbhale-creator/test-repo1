@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from "react";
+import MultiLangPlayground from "./MultiLangPlayground";
 
 // ============================================================================
 // SIGNATURE NXTWAVE CCBP 4.0 CODE PLAYGROUND STARTER PROJECTS
@@ -1458,8 +1459,8 @@ const CODING_PROBLEMS = [
 ];
 
 export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
-  // Playground Mode: 'web' | 'programming' | 'visualizer'
-  const [playgroundMode, setPlaygroundMode] = useState("web");
+  // Playground Mode: 'playground' | 'web' | 'programming' | 'visualizer'
+  const [playgroundMode, setPlaygroundMode] = useState("playground");
 
   // Selected CCBP Web Project
   const [activeProject, setActiveProject] = useState(CCBP_PROJECTS[0]);
@@ -1743,14 +1744,21 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
           </div>
         </div>
 
-        {/* CCBP Mode Tabs (Web Dev | Multi-Language Programming | Algorithm Visualizer) */}
+        {/* CCBP Mode Tabs (Multi-Lang Playground | CCBP Projects | Programming Lab | Algorithm Visualizer) */}
         <div className="ccbp-mode-tabs">
+          <button
+            type="button"
+            className={`ccbp-mode-btn ${playgroundMode === "playground" ? "active" : ""}`}
+            onClick={() => setPlaygroundMode("playground")}
+          >
+            ⚡ Code Playground
+          </button>
           <button
             type="button"
             className={`ccbp-mode-btn ${playgroundMode === "web" ? "active" : ""}`}
             onClick={() => setPlaygroundMode("web")}
           >
-            🌐 Web Playground
+            🌐 CCBP Projects
           </button>
           <button
             type="button"
@@ -1769,47 +1777,57 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
         </div>
 
         {/* Master Action Strip: Publish Button, Device Inspector & Save */}
-        <div className="ccbp-header-actions">
-          {playgroundMode === "web" && (
-            <>
-              {/* Publish Button (Signature CCBP Feature) */}
-              <button
-                type="button"
-                className="ccbp-publish-btn"
-                onClick={() => setShowPublishModal(true)}
-                title="Publish your website to ccbp.tech live URL"
-              >
-                🚀 Publish
-              </button>
+        {playgroundMode !== "playground" && (
+          <div className="ccbp-header-actions">
+            {playgroundMode === "web" && (
+              <>
+                {/* Publish Button (Signature CCBP Feature) */}
+                <button
+                  type="button"
+                  className="ccbp-publish-btn"
+                  onClick={() => setShowPublishModal(true)}
+                  title="Publish your website to ccbp.tech live URL"
+                >
+                  🚀 Publish
+                </button>
 
-              <button
-                type="button"
-                className="ccbp-action-btn run-btn"
-                onClick={() => setPreviewKey((k) => k + 1)}
-                title="Reload and execute preview"
-              >
-                ▶ Run
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  className="ccbp-action-btn run-btn"
+                  onClick={() => setPreviewKey((k) => k + 1)}
+                  title="Reload and execute preview"
+                >
+                  ▶ Run
+                </button>
+              </>
+            )}
 
-          <button
-            type="button"
-            className="ccbp-action-btn save-note-btn"
-            onClick={() => {
-              if (onSaveNote) {
-                onSaveNote(
-                  `CCBP Project: ${projectTitle}`,
-                  `### 💻 CCBP Code Playground: ${projectTitle}\n\n**Published Subdomain**: \`https://${publishedSubdomain}\`\n\n#### HTML:\n\`\`\`html\n${webHtml}\n\`\`\`\n\n#### CSS:\n\`\`\`css\n${webCss}\n\`\`\`\n\n#### JavaScript:\n\`\`\`js\n${webJs}\n\`\`\``,
-                  "Engineering & AI"
-                );
-              }
-            }}
-          >
-            💾 Save (+20 XP)
-          </button>
-        </div>
+            <button
+              type="button"
+              className="ccbp-action-btn save-note-btn"
+              onClick={() => {
+                if (onSaveNote) {
+                  onSaveNote(
+                    `CCBP Project: ${projectTitle}`,
+                    `### 💻 CCBP Code Playground: ${projectTitle}\n\n**Published Subdomain**: \`https://${publishedSubdomain}\`\n\n#### HTML:\n\`\`\`html\n${webHtml}\n\`\`\`\n\n#### CSS:\n\`\`\`css\n${webCss}\n\`\`\`\n\n#### JavaScript:\n\`\`\`js\n${webJs}\n\`\`\``,
+                    "Engineering & AI"
+                  );
+                }
+              }}
+            >
+              💾 Save (+20 XP)
+            </button>
+          </div>
+        )}
       </header>
+
+      {/* =========================================================================
+          MODE 0: REFERENCE-MATCHED MULTI-LANGUAGE CODE PLAYGROUND
+          Web (HTML/CSS/JS), Python 3.10, Python 3.9 (ML), JavaScript, SQL, C++, C (gcc)
+          ========================================================================= */}
+      {playgroundMode === "playground" && (
+        <MultiLangPlayground onAwardXp={onAwardXp} onSaveNote={onSaveNote} />
+      )}
 
       {/* =========================================================================
           MODE 1: CCBP WEB DEVELOPMENT PLAYGROUND

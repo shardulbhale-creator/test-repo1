@@ -395,6 +395,62 @@ class CampusAIBackendTests(unittest.TestCase):
             401,
         )
 
+    def test_12_code_playground_runner_endpoints(self):
+        meta = self.client.get("/api/run")
+        self.assertEqual(meta.status_code, 200)
+        langs = meta.json().get("supportedLanguages", [])
+        for expected in ("web", "python310", "python39-ml", "javascript", "sql", "cpp", "c"):
+            self.assertIn(expected, langs)
+
+        # Invalid language rejected
+        bad = self.client.post("/api/run", json={"language": "brainfuck", "code": "+++."})
+        self.assertEqual(bad.status_code, 422)
+
+        # Python 3.10
+        py = self.client.post(
+            "/api/run",
+            json={"language": "python310", "code": "print('hello-' + str(21 * 2))"},
+        )
+        self.assertEqual(py.status_code, 200)
+        self.assertTrue(py.json()["success"], py.json())
+        self.assertIn("hello-42", py.json()["stdout"])
+
+        # Python 3.9 (ML) with numpy & pandas
+        ml = self.client.post(
+            "/api/run",
+            json={
+                "language": "python39-ml",
+                "code": "import numpy as np, pandas as pd\ndf = pd.DataFrame({'s': [10, 20, 30]})\nprint(int(df['s'].mean()), int(np.sum(df['s'])))",
+            },
+        )
+        self.assertEqual(ml.status_code, 200)
+        self.assertTrue(ml.json()["success"], ml.json())
+        self.assertIn("20 60", ml.json()["stdout"])
+
+        # SQL (SQLite) with comment + JOIN returning structured table
+        sql = self.client.post(
+            "/api/run",
+            json={
+                "language": "sql",
+                "code": "-- Top scholars\nSELECT s.name, c.code, e.score FROM enrollments e JOIN students s ON s.id = e.student_id JOIN courses c ON c.code = e.course_code ORDER BY e.score DESC LIMIT 3;",
+            },
+        )
+        self.assertEqual(sql.status_code, 200)
+        body = sql.json()
+        self.assertTrue(body["success"], body)
+        self.assertIsNotNone(body.get("table"))
+        self.assertEqual(body["table"]["columns"], ["name", "code", "score"])
+        self.assertEqual(len(body["table"]["rows"]), 3)
+
+        # JavaScript
+        js = self.client.post(
+            "/api/run",
+            json={"language": "javascript", "code": "console.log('js-ok', 6 * 7);"},
+        )
+        self.assertEqual(js.status_code, 200)
+        self.assertTrue(js.json()["success"], js.json())
+        self.assertIn("js-ok 42", js.json()["stdout"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

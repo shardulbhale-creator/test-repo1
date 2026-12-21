@@ -9,6 +9,8 @@
     { "source": "/chat", "destination": "/api/chat.js" },
     { "source": "/api/quiz", "destination": "/api/quiz.js" },
     { "source": "/quiz", "destination": "/api/quiz.js" },
+    { "source": "/api/run", "destination": "/api/run.js" },
+    { "source": "/run", "destination": "/api/run.js" },
     { "source": "/api/code", "destination": "/api/code.js" },
     { "source": "/code", "destination": "/api/code.js" },
     { "source": "/api/studyplan", "destination": "/api/studyplan.js" },

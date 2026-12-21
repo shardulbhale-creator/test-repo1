@@ -17,6 +17,7 @@ from ai_service import (
     generate_quiz_questions,
     generate_study_plan_doc,
 )
+from code_runner import SUPPORTED_LANGUAGES, execute_code
 from config import settings
 from database import (
     check_db_health,
@@ -34,6 +35,7 @@ from schemas import (
     ChangePasswordRequest,
     ChatRequest,
     CodeRequest,
+    CodeRunRequest,
     ConversationCreateRequest,
     DeleteAccountRequest,
     DemoLoginRequest,
@@ -1274,6 +1276,35 @@ def quiz(
         degree_id=payload.degreeId or "btech-cs",
         count=payload.count,
         difficulty=payload.difficulty,
+    )
+
+
+@app.get("/api/run")
+def run_code_info():
+    return {
+        "status": "online",
+        "supportedLanguages": ["web", *SUPPORTED_LANGUAGES.keys()],
+    }
+
+
+@app.post("/run")
+@app.post("/api/run")
+def run_code_endpoint(
+    payload: CodeRunRequest,
+    request: Request,
+    claims: Optional[Dict[str, Any]] = Depends(optional_auth_claims),
+):
+    enforce_rate_limit(
+        request,
+        "code-run",
+        25,
+        60,
+        claims["email"] if claims else "",
+    )
+    return execute_code(
+        language=payload.language,
+        code=payload.code,
+        stdin_data=payload.stdin or "",
     )
 
 

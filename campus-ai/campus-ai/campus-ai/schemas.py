@@ -167,6 +167,12 @@ class CodeRequest(BaseModel):
     action: Literal["explain", "debug", "optimize"] = "explain"
 
 
+class CodeRunRequest(BaseModel):
+    language: Literal["python310", "python39-ml", "javascript", "sql", "cpp", "c"]
+    code: str = Field(..., min_length=1, max_length=25000)
+    stdin: Optional[str] = Field(default="", max_length=4000)
+
+
 class StudyPlanRequest(BaseModel):
     degree: str = Field(default="BTech / BS (Computer Science & AI)", max_length=140)
     days: int = Field(default=7, ge=1, le=60)
