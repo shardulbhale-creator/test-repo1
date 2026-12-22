@@ -1,13 +1,13 @@
 /* ==========================================================================
-   CAMPUS AI — BOLLYWOOD "OK JAANU" LUXURY THEME
+   CAMPUS AI — PADMAAVAT-INSPIRED REGAL CINEMATIC THEME
    Palette: Glossy Obsidian (Shiny Black), Blood Red, Deep Crimson, Ruby Neon
-   Typography: Bold Heavy Sans (OK) & Expressive Bollywood Brush Script (Jaanu)
+   Typography: Sculpted Royal Serif (Cinzel / Cinzel Decorative / Cormorant Garamond)
    ========================================================================== */
 
 :root {
-  --font-display: 'Montserrat', sans-serif;
-  --font-script: 'Kaushan Script', cursive;
-  --font-body: 'Outfit', 'Montserrat', sans-serif;
+  --font-display: 'Cinzel', 'Cormorant Garamond', Georgia, serif;
+  --font-script: 'Cinzel Decorative', 'Cinzel', Georgia, serif;
+  --font-body: 'Cormorant Garamond', 'Cinzel', Georgia, serif;
 
   /* Shiny Piano Black & Obsidian Base */
   --bg-primary: #050507;
@@ -260,21 +260,23 @@
 
 .brand h2 {
   margin: 0;
-  font-family: var(--font-display);
-  font-size: 23px;
-  font-weight: 900;
-  letter-spacing: -0.5px;
+  font-family: var(--font-script);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   color: #ffffff;
-  text-transform: lowercase;
+  text-transform: uppercase;
 }
 
-/* "ai" rendered in Bollywood OK Jaanu expressive script */
+/* "AI" rendered in sculpted Padmaavat-inspired ornate royal serif */
 .brand h2 span {
   font-family: var(--font-script);
-  font-size: 1.35em;
+  font-size: 1.12em;
+  font-weight: 900;
+  letter-spacing: 0.1em;
   color: #ff1744;
   text-shadow: 0 0 18px rgba(255, 23, 68, 0.75);
-  margin-left: 2px;
+  margin-left: 4px;
 }
 
 .brand p {
