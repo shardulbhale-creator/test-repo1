@@ -3,6 +3,7 @@ import "./MultiLangPlayground.css";
 import { getAuthHeaders } from "../../services/cloudSyncService";
 import { buildWebPreviewSrcDoc, insertSnippetIntoHtml } from "../../utils/webPreviewBuilder";
 import MediaInsertModal from "./MediaInsertModal";
+import SmartCodeTextarea from "./SmartCodeTextarea";
 
 const LANGUAGES = [
   {
@@ -366,6 +367,7 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
   const [tabSize, setTabSize] = useState(4);
   const [wordWrap, setWordWrap] = useState(false);
   const [autoRunWeb, setAutoRunWeb] = useState(false);
+  const [suggestionsEnabled, setSuggestionsEnabled] = useState(true);
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
 
   // Resizable split pane (%)
@@ -732,6 +734,14 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
                     onChange={(e) => setWordWrap(e.target.checked)}
                   />
                 </label>
+                <label className="mlp-pop-row">
+                  <span>Code Suggestions</span>
+                  <input
+                    type="checkbox"
+                    checked={suggestionsEnabled}
+                    onChange={(e) => setSuggestionsEnabled(e.target.checked)}
+                  />
+                </label>
                 {languageId === "web" && (
                   <label className="mlp-pop-row">
                     <span>Auto-Run Preview</span>
@@ -856,8 +866,16 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
               ))}
             </div>
 
-            <textarea
+            <SmartCodeTextarea
               ref={textareaRef}
+              language={
+                languageId === "web"
+                  ? webTab === "js"
+                    ? "javascript-web"
+                    : webTab
+                  : languageId
+              }
+              suggestionsEnabled={suggestionsEnabled}
               className={`mlp-code-textarea ${wordWrap ? "wrap" : "nowrap"}`}
               style={{ fontSize: `${fontSize}px`, lineHeight: "1.6", tabSize }}
               value={currentCode}
@@ -892,6 +910,8 @@ export default function MultiLangPlayground({ onAwardXp, onSaveNote }) {
           <footer className="mlp-editor-footer">
             <div className="mlp-footer-meta">
               <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>
+              <span className="mlp-dot-sep">·</span>
+              <span>Ctrl + Space Suggestions</span>
               <span className="mlp-dot-sep">·</span>
               <span>Ctrl + Enter to Run</span>
             </div>

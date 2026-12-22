@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import MultiLangPlayground from "./MultiLangPlayground";
 import MediaInsertModal from "./MediaInsertModal";
+import SmartCodeTextarea from "./SmartCodeTextarea";
 import { buildWebPreviewSrcDoc, insertSnippetIntoHtml } from "../../utils/webPreviewBuilder";
 import { getAuthHeaders } from "../../services/cloudSyncService";
 
@@ -1994,7 +1995,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
 
                     <div className="textarea-container">
                       {webActiveTab === "html" && (
-                        <textarea
+                        <SmartCodeTextarea
+                          language="html"
                           className="ccbp-code-input html"
                           value={webHtml}
                           onChange={(e) => setWebHtml(e.target.value)}
@@ -2003,7 +2005,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                         />
                       )}
                       {webActiveTab === "css" && (
-                        <textarea
+                        <SmartCodeTextarea
+                          language="css"
                           className="ccbp-code-input css"
                           value={webCss}
                           onChange={(e) => setWebCss(e.target.value)}
@@ -2012,7 +2015,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                         />
                       )}
                       {webActiveTab === "js" && (
-                        <textarea
+                        <SmartCodeTextarea
+                          language="javascript-web"
                           className="ccbp-code-input js"
                           value={webJs}
                           onChange={(e) => setWebJs(e.target.value)}
@@ -2030,7 +2034,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     <div className="split-pane-header html">
                       <span>🏷️ index.html</span>
                     </div>
-                    <textarea
+                    <SmartCodeTextarea
+                      language="html"
                       className="ccbp-code-input html"
                       value={webHtml}
                       onChange={(e) => setWebHtml(e.target.value)}
@@ -2041,7 +2046,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     <div className="split-pane-header css">
                       <span>🎨 styles.css</span>
                     </div>
-                    <textarea
+                    <SmartCodeTextarea
+                      language="css"
                       className="ccbp-code-input css"
                       value={webCss}
                       onChange={(e) => setWebCss(e.target.value)}
@@ -2052,7 +2058,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
                     <div className="split-pane-header js">
                       <span>⚡ script.js</span>
                     </div>
-                    <textarea
+                    <SmartCodeTextarea
+                      language="javascript-web"
                       className="ccbp-code-input js"
                       value={webJs}
                       onChange={(e) => setWebJs(e.target.value)}
@@ -2272,7 +2279,8 @@ export default function CodeStudioLab({ student, onAwardXp, onSaveNote }) {
 
               {/* EDITOR TEXTAREA */}
               <div className="monaco-like-editor">
-                <textarea
+                <SmartCodeTextarea
+                  language={progLang}
                   className="code-textarea"
                   value={progCode}
                   onChange={(e) => setProgCode(e.target.value)}
