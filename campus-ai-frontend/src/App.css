@@ -12429,3 +12429,284 @@
   color: #94a3b8;
   line-height: 1.4;
 }
+
+/* ==========================================================================
+   MOBILE-ONLY RESPONSIVE POLISH (<= 900px / <= 640px)
+   Strictly scoped inside media queries so Desktop / PC layout is untouched.
+   ========================================================================== */
+@media (max-width: 900px) {
+  .main-content {
+    width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+  }
+
+  /* Stop two sticky bars from fighting over top: 0 on phones */
+  .sidebar {
+    position: relative;
+    top: auto;
+    padding: 10px 12px 8px;
+    z-index: 60;
+  }
+
+  .brand {
+    margin-bottom: 8px;
+    gap: 10px;
+  }
+
+  .brand-logo {
+    width: 36px;
+    height: 36px;
+    font-size: 18px;
+  }
+
+  .brand h2 {
+    font-size: 17px;
+    letter-spacing: 0.06em;
+  }
+
+  .brand p {
+    font-size: 8.5px;
+    letter-spacing: 1.6px;
+  }
+
+  .nav-list {
+    padding-bottom: 2px;
+    gap: 6px;
+  }
+
+  .nav-item {
+    padding: 7px 11px;
+    font-size: 12.5px;
+  }
+
+  /* CRITICAL FIX: override desktop height: 64px so wrapped pills never spill onto content */
+  .topbar {
+    height: auto !important;
+    min-height: 52px;
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    overflow: visible;
+    position: sticky;
+    top: 0;
+    z-index: 120;
+  }
+
+  .topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .breadcrumb-root,
+  .breadcrumb-sep {
+    display: none;
+  }
+
+  .breadcrumb-current {
+    font-size: 13.5px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Compact icon-only search button on mobile instead of huge blank bar */
+  .topbar-search-trigger {
+    flex: 0 0 auto;
+    min-width: 0 !important;
+    width: 36px;
+    height: 34px;
+    padding: 0 !important;
+    justify-content: center;
+    border-radius: 10px;
+  }
+
+  .topbar-search-trigger .search-trigger-text,
+  .topbar-search-trigger .search-trigger-kbd {
+    display: none !important;
+  }
+
+  /* Keep streak, XP, Synced & Profile pill cleanly inside one compact row */
+  .topbar-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    overflow: visible;
+  }
+
+  .streak-badge,
+  .xp-badge,
+  .topbar-cloud-sync-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+    gap: 4px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .pill-unit-full {
+    display: none !important;
+  }
+
+  .pill-unit-short {
+    display: inline !important;
+  }
+
+  .top-right-profile-wrapper {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
+  .top-right-profile-btn {
+    padding: 3px 6px 3px 4px;
+    gap: 6px;
+  }
+
+  .top-profile-degree-tag {
+    display: none;
+  }
+
+  .top-profile-name {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+  }
+
+  .top-right-profile-dropdown {
+    right: 0;
+    max-width: calc(100vw - 24px);
+    z-index: 300;
+  }
+
+  /* Extra bottom space so scrolled content isn't hidden under floating AI icon */
+  .page-container {
+    padding: 14px 12px 92px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* Collapse wide floating AI pill into a sleek circular button on phones */
+  .floating-assistant-container {
+    bottom: 14px;
+    right: 14px;
+  }
+
+  .floating-assistant-launcher {
+    padding: 7px;
+    width: 50px;
+    height: 50px;
+    justify-content: center;
+    border-radius: 50%;
+    gap: 0;
+  }
+
+  .floating-assistant-launcher .launcher-content,
+  .floating-assistant-launcher .launcher-status-dot {
+    display: none !important;
+  }
+
+  .floating-assistant-launcher .launcher-icon {
+    width: 34px;
+    height: 34px;
+    font-size: 1.1rem;
+  }
+
+  .floating-assistant-window {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    width: auto;
+    height: min(520px, calc(100dvh - 80px));
+    max-height: calc(100dvh - 28px);
+    border-radius: 18px;
+  }
+
+  /* Clean typography & wrapping inside hero/profile/course cards */
+  .daily-focus-shell {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px 14px;
+    gap: 14px;
+  }
+
+  .dfb-title,
+  .course-showcase-info h2,
+  .section-header h2,
+  .page-container h1 {
+    font-size: clamp(19px, 5.6vw, 24px) !important;
+    line-height: 1.25 !important;
+    overflow-wrap: anywhere;
+  }
+
+  .dfb-pearl-card {
+    padding: 14px;
+  }
+
+  .dfb-pearl-top {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dfb-pearl-actions {
+    flex-wrap: wrap;
+  }
+
+  .profile-hero-top,
+  .profile-hero-actions,
+  .profile-hero-badges,
+  .subject-badges {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .course-showcase-card {
+    padding: 16px 14px;
+    overflow: hidden;
+  }
+
+  .course-showcase-card p,
+  .profile-hero-card p,
+  .settings-card p,
+  .daily-focus-shell p {
+    overflow-wrap: anywhere;
+  }
+
+  /* Prevent overlapping status pills on narrow profile cards */
+  .profile-hero-card,
+  .profile-page-hero,
+  .settings-section-card {
+    padding: 16px 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .profile-avatar-ring,
+  .profile-hero-avatar {
+    max-width: 96px;
+    max-height: 96px;
+  }
+}
+
+@media (max-width: 440px) {
+  /* On extra-narrow phones hide name text inside topbar pill so all 4 items breathe */
+  .top-profile-info-text {
+    display: none;
+  }
+
+  .top-right-profile-btn {
+    padding: 3px 6px 3px 3px;
+    gap: 4px;
+  }
+
+  .streak-badge,
+  .xp-badge,
+  .topbar-cloud-sync-pill {
+    padding: 4px 7px;
+    font-size: 10.5px;
+  }
+}
