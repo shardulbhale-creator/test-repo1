@@ -9,6 +9,7 @@ import {
 } from "./data/curriculum";
 import CodeStudioLab from "./components/labs/CodeStudioLab";
 import Anatomy3DLab from "./components/labs/Anatomy3DLab";
+import AnatomyAtelierLab from "./components/labs/AnatomyAtelierLab";
 import MootCourtLab from "./components/labs/MootCourtLab";
 import FinanceLab from "./components/labs/FinanceLab";
 import PsychologyLab from "./components/labs/PsychologyLab";
@@ -1210,6 +1211,9 @@ function App() {
               icon: activeLabConfig.icon,
               page: "Specialized Lab",
             },
+            ...(selectedDegreeId === "mbbs"
+              ? [{ name: "Anatomy Atelier", icon: "🫀" }]
+              : []),
             { name: "My Notes", icon: "▤" },
             { name: "Quiz Lab", icon: "◎" },
             { name: "Settings", icon: "⚙️", action: () => openSettings("profile") },
@@ -3052,6 +3056,22 @@ function App() {
               />
             )}
           </div>
+        )}
+
+        {/* =========================================================================
+            PAGE: ANATOMY ATELIER (MBBS COMPANION — SEPARATE FROM 3D ANATOMY LAB)
+            ========================================================================= */}
+        {active === "Anatomy Atelier" && selectedDegreeId === "mbbs" && (
+          <AnatomyAtelierLab
+            onAwardXp={(xp) => {
+              const updated = recordStudyEvent(student, "lab", xp);
+              saveStudent(updated);
+              triggerBackgroundSync(updated, notes);
+            }}
+            onSaveNote={(title, content, sub) =>
+              saveContentToNotes(title, content, sub)
+            }
+          />
         )}
       </main>
 
