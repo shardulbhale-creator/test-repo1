@@ -8,18 +8,23 @@ export default function AnatomyAtelierLab({ onAwardXp, onSaveNote }) {
   const [isPaused, setIsPaused] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
+  // Default ON: locks the frame to the top 3D study workspace and hides bottom ad/SEO sections
+  const [focusStudyMode, setFocusStudyMode] = useState(true);
 
-  // Memoize iframe so toolbar toggles (like fullscreen) never recreate the WebGL context
+  // Memoize iframe so toolbar toggles (like fullscreen) never recreate the WebGL context.
+  // Strict sandbox omits allow-popups & allow-top-navigation so gambling/ad redirects are blocked.
   const atelierFrame = useMemo(() => {
     if (isPaused) return null;
     return (
       <iframe
-        key={reloadKey}
+        key={`${reloadKey}-${focusStudyMode ? "focus" : "full"}`}
         src={ANATOMY_ATELIER_URL}
         title="Anatomy Atelier — Interactive 3D Human Anatomy Explorer"
-        className="aa-iframe"
+        className={`aa-iframe ${focusStudyMode ? "is-focus-mode" : ""}`}
         loading="lazy"
-        allow="fullscreen; xr-spatial-tracking; autoplay"
+        scrolling={focusStudyMode ? "no" : "yes"}
+        sandbox="allow-scripts allow-same-origin"
+        allow="fullscreen; xr-spatial-tracking"
         allowFullScreen
         referrerPolicy="no-referrer-when-downgrade"
         onLoad={() => {
@@ -29,7 +34,7 @@ export default function AnatomyAtelierLab({ onAwardXp, onSaveNote }) {
       />
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPaused, reloadKey]);
+  }, [isPaused, reloadKey, focusStudyMode]);
 
   function handleReload() {
     setIsLoaded(false);
@@ -66,6 +71,22 @@ export default function AnatomyAtelierLab({ onAwardXp, onSaveNote }) {
         </div>
 
         <div className="aa-toolbar-actions">
+          <button
+            type="button"
+            className={`aa-btn ${focusStudyMode ? "active" : ""}`}
+            onClick={() => {
+              setIsLoaded(false);
+              setFocusStudyMode((v) => !v);
+            }}
+            title={
+              focusStudyMode
+                ? "Study Focus Mode ON — bottom ad/SEO sections hidden and popups blocked"
+                : "Full scroll enabled"
+            }
+          >
+            {focusStudyMode ? "🎯 Study Focus ON" : "↕ Full Scroll"}
+          </button>
+
           <button
             type="button"
             className={`aa-btn ${isPaused ? "resume" : "pause"}`}
@@ -157,9 +178,9 @@ export default function AnatomyAtelierLab({ onAwardXp, onSaveNote }) {
 
       <footer className="aa-footer-bar">
         <span>
-          Source: <a href={ANATOMY_ATELIER_URL} target="_blank" rel="noopener noreferrer">anatomyatelier.org</a>
+          Source: <a href={ANATOMY_ATELIER_URL} target="_blank" rel="noopener noreferrer">anatomyatelier.org</a> · Popups blocked &amp; bottom ads hidden in Study Focus Mode.
         </span>
-        <span>Separate from Cogni 3D Anatomy Lab — switch anytime in the left sidebar.</span>
+        <span>For 100% ad-free 3D anatomy, use the main <strong>3D Anatomy Lab</strong> tab.</span>
       </footer>
     </div>
   );

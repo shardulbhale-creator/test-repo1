@@ -138,6 +138,7 @@
   flex: 1;
   min-height: 0;
   width: 100%;
+  overflow: hidden;
   background: #05070c;
   /* Avoid backdrop-filter over WebGL iframe to prevent severe laptop GPU lag */
   isolation: isolate;
@@ -149,6 +150,10 @@
   border: 0;
   display: block;
   background: #05070c;
+}
+
+.aa-iframe.is-focus-mode {
+  overflow: hidden;
 }
 
 .aa-loading-overlay {
